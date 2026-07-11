@@ -1,23 +1,23 @@
 'use client';
 
-import { useRef, useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import Map, { Source, Layer, Marker, MapRef, MapMouseEvent } from 'react-map-gl/mapbox';
-import 'mapbox-gl/dist/mapbox-gl.css';
-import { motion, useMotionValue, animate, PanInfo } from 'framer-motion';
-import Image from 'next/image';
-import { Search, ArrowRight } from 'lucide-react';
+import { motion } from 'framer-motion';
+import { ArrowRight } from 'lucide-react';
 import {
-  Compass, ForkKnife, Island, Martini, Mountains, Confetti, PaintBrush, Columns,
-  MagnifyingGlass, MapPin, Heart, ChatCircle, User as UserIcon, UserCircle, NavigationArrow,
-  Sparkle, Plus, MusicNotes,
+  MagnifyingGlass, MapPin, Heart, ChatCircle, User as UserIcon, UserCircle,
+  Sparkle, Plus, MapTrifold, NavigationArrow,
 } from '@phosphor-icons/react';
 import type { Icon } from '@phosphor-icons/react';
 import type { User } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/client';
 import { getLocalGuides, addLocalGuide, mergeGuides } from '@/lib/guides';
-import { getMockReviews, avgRating, formatPrice } from '@/lib/reviews';
+import type { Camera } from '@/lib/geo';
+import { GuideCard } from './GuideCard';
 import { GuideOverlay } from './GuideOverlay';
+import { Landing } from './Landing';
+import { ResultsMap } from './ResultsMap';
+import { SearchOverlay } from './SearchOverlay';
 import { Onboarding, ONBOARDING_KEY } from './Onboarding';
 import type { Tenant } from '@/types/database';
 
@@ -25,81 +25,107 @@ type Props = {
   tenants: Tenant[];
 };
 
-type SheetState = 'peek' | 'half' | 'full';
-type Tab = 'explore' | 'my-guides' | 'trips' | 'messages' | 'profile';
+type Tab = 'explore' | 'guides' | 'trips' | 'messages' | 'profile';
 type Trip = { id: string; name: string; guides: string[]; createdAt: string };
 
-const NAV_HEIGHT = 56;        // actual pill height
-const NAV_MB     = 32;        // bottom gap (matches pb-8 = 2rem)
-const NAV_H      = NAV_HEIGHT + NAV_MB; // total clearance for snap math
-
-function getSnapY(state: SheetState) {
-  const h = typeof window !== 'undefined' ? window.innerHeight : 700;
-  if (state === 'full') return h * 0.05;
-  if (state === 'half') return (h - NAV_H) * 0.45;
-  return h - NAV_H - 20; // 20 px — just the drag handle visible
-}
-
-function tenantsToGeoJSON(ts: Tenant[]) {
-  return {
-    type: 'FeatureCollection' as const,
-    features: ts.map((t) => ({
-      type: 'Feature' as const,
-      geometry: {
-        type: 'Point' as const,
-        coordinates: [t.default_lng, t.default_lat] as [number, number],
-      },
-      properties: { slug: t.slug, name: t.name },
-    })),
-  };
-}
-
-/** Derive a pin icon from a tenant's slug / name / description. */
-function guidePinIcon(tenant: Tenant): Icon {
-  const text = `${tenant.slug} ${tenant.name} ${tenant.description ?? ''}`.toLowerCase();
-  if (text.includes('graffiti') || text.includes('street art') || text.includes('mural') ||
-      text.includes('paint'))
-    return PaintBrush;
-  if (text.includes('hip hop') || text.includes('hiphop') || text.includes('music') ||
-      text.includes('dj'))
-    return MusicNotes;
-  if (text.includes('museum') || text.includes('gallery') || text.includes('collection') ||
-      text.includes('exhibition'))
-    return Columns;
-  if (text.includes('food') || text.includes('foodie') || text.includes('eat') ||
-      text.includes('restaurant') || text.includes('café') || text.includes('cafe') ||
-      text.includes('speightstown'))
-    return ForkKnife;
-  if (text.includes('hik') || text.includes('trail') || text.includes('outdoor') ||
-      text.includes('east-coast') || text.includes('nature') || text.includes('walking') ||
-      text.includes('mountain'))
-    return Mountains;
-  if (text.includes('festival') || text.includes('cropover') || text.includes('carnival') ||
-      text.includes('party'))
-    return Confetti;
-  if (text.includes('bar') || text.includes('drink') || text.includes('nightlife') ||
-      text.includes('rum'))
-    return Martini;
-  if (text.includes('beach') || text.includes('coast') || text.includes('island'))
-    return Island;
-  return Compass;
-}
+const NAV_HEIGHT = 56;
+const NAV_MB = 32;
 
 export function DiscoverClient({ tenants }: Props) {
   const router = useRouter();
-  const mapRef = useRef<MapRef>(null);
-  const activeSlugRef = useRef<string | null>(null);
-  const [activeSlug, setActiveSlug] = useState<string | null>(null);
-  const [overlayTenant, setOverlayTenant] = useState<Tenant | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<Tab>('explore');
 
-  // Auth
-  const [user, setUser] = useState<User | null>(null);
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginSent, setLoginSent] = useState(false);
-  const [loginLoading, setLoginLoading] = useState(false);
-  const [loginError, setLoginError] = useState('');
+  // Explore state — cards ⇄ map, shared type filter, pending camera
+  const [view, setView] = useState<'cards' | 'map'>('cards');
+  const [activeType, setActiveType] = useState<string | null>(null);
+  const [camera, setCamera] = useState<Camera | null>(null);
+  const [searchLabel, setSearchLabel] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [overlayTenant, setOverlayTenant] = useState<Tenant | null>(null);
+  const [mapSheetState, setMapSheetState] = useState<'peek' | 'half' | 'full'>('peek');
+  const [sheetRequest, setSheetRequest] = useState<{ state: 'peek' | 'half' | 'full'; n: number }>({ state: 'peek', n: 0 });
+
+  const mapVisible = (activeTab === 'explore' && view === 'map') || activeTab === 'guides';
+
+  // In map mode the nav hides at peek and animates in when the sheet is open
+  const navHidden = mapVisible && mapSheetState === 'peek';
+
+  // Nearby — map centred on the user, guides sheet open at half
+  const [userLocation, setUserLocation] = useState<[number, number] | null>(null);
+  const [locNotice, setLocNotice] = useState('');
+
+  function showLocNotice(msg: string) {
+    setLocNotice(msg);
+    setTimeout(() => setLocNotice(''), 5000);
+  }
+
+  async function openNearby() {
+    setActiveTab('guides');
+    setSearchLabel('Nearby');
+    setSheetRequest((s) => ({ state: 'half', n: s.n + 1 }));
+
+    const fallbackToIp = async () => {
+      // No GPS — approximate via IP so Nearby still lands somewhere real
+      try {
+        const res = await fetch('https://ipapi.co/json/');
+        const data = await res.json();
+        if (data.longitude && data.latitude) {
+          const loc: [number, number] = [data.longitude, data.latitude];
+          setUserLocation(loc);
+          setCamera({ center: loc, zoom: 10 });
+        }
+      } catch {}
+    };
+
+    if (!navigator.geolocation) {
+      fallbackToIp();
+      return;
+    }
+
+    // If permission is already hard-denied the browser won't re-prompt —
+    // tell the user instead of failing silently.
+    try {
+      const status = await navigator.permissions?.query({ name: 'geolocation' });
+      if (status?.state === 'denied') {
+        showLocNotice('Location is blocked in your browser settings — showing your approximate area.');
+        fallbackToIp();
+        return;
+      }
+    } catch {}
+
+    // Triggers the browser permission prompt on first use
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const loc: [number, number] = [pos.coords.longitude, pos.coords.latitude];
+        setUserLocation(loc);
+        setCamera({ center: loc, zoom: 14 });
+      },
+      () => {
+        showLocNotice('Couldn’t get your exact location — showing your approximate area.');
+        fallbackToIp();
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+  }
+
+  // Init view/type from URL; keep URL in sync (shareable, back-friendly)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const v = params.get('view');
+    const t = params.get('type');
+    if (v === 'map') setView('map');
+    if (t) setActiveType(t);
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (view === 'map') params.set('view', 'map');
+    else params.delete('view');
+    if (activeType) params.set('type', activeType);
+    else params.delete('type');
+    const qs = params.toString();
+    window.history.replaceState(null, '', qs ? `?${qs}` : window.location.pathname);
+  }, [view, activeType]);
 
   // FTUX — splash + onboarding, shown once
   const [showOnboarding, setShowOnboarding] = useState(false);
@@ -108,6 +134,14 @@ export function DiscoverClient({ tenants }: Props) {
       if (!localStorage.getItem(ONBOARDING_KEY)) setShowOnboarding(true);
     } catch {}
   }, []);
+
+  // Auth
+  const [user, setUser] = useState<User | null>(null);
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginSent, setLoginSent] = useState(false);
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState('');
+  const [myGuides, setMyGuides] = useState<string[]>([]);
 
   useEffect(() => {
     const supabase = createClient();
@@ -136,9 +170,6 @@ export function DiscoverClient({ tenants }: Props) {
     else setLoginSent(true);
     setLoginLoading(false);
   }
-
-  // My Guides — persisted in Supabase user metadata (used by owned-guide check)
-  const [myGuides, setMyGuides] = useState<string[]>([]);
 
   async function addGuide(slug: string) {
     const next = myGuides.includes(slug) ? myGuides : [...myGuides, slug];
@@ -184,516 +215,248 @@ export function DiscoverClient({ tenants }: Props) {
     setNewTripName('');
   }
 
-  // Unclustered slugs — populated after first map idle; empty until then so
-  // individual Markers never render on top of cluster circles.
-  const [unclusteredSlugs, setUnclusteredSlugs] = useState<Set<string>>(new Set());
-
-  // Bottom sheet
-  const [sheetState, setSheetState] = useState<SheetState>('peek');
-  const [containerHeight, setContainerHeight] = useState(0);
-  const y = useMotionValue(0);
-
-  useEffect(() => {
-    const h = window.innerHeight;
-    setContainerHeight(h);
-    y.set(getSnapY('peek'));
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  function snapTo(state: SheetState) {
-    setSheetState(state);
-    animate(y, getSnapY(state), { type: 'spring', stiffness: 350, damping: 35 });
-  }
-
-  function onDragEnd(_: unknown, info: PanInfo) {
-    const current = y.get();
-    const h = containerHeight || window.innerHeight;
-    const velocity = info.velocity.y;
-    const snaps: [SheetState, number][] = [
-      ['full', h * 0.05],
-      ['half', h * 0.5],
-      ['peek', h * 0.88],
-    ];
-    let target: SheetState = 'peek';
-    if (velocity < -300) {
-      target = current < h * 0.35 ? 'full' : 'half';
-    } else if (velocity > 300) {
-      target = current > h * 0.65 ? 'peek' : 'half';
-    } else {
-      let minDist = Infinity;
-      for (const [state, sy] of snaps) {
-        const dist = Math.abs(current - sy);
-        if (dist < minDist) { minDist = dist; target = state; }
-      }
-    }
-    snapTo(target);
-  }
-
-  const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return tenants;
-    return tenants.filter(
-      (t) => t.name.toLowerCase().includes(q) || (t.description ?? '').toLowerCase().includes(q)
-    );
-  }, [tenants, searchQuery]);
-
   const myGuideTenants = useMemo(
     () => tenants.filter((t) => myGuides.includes(t.slug)),
     [tenants, myGuides]
   );
-  const geoJSON = useMemo(() => tenantsToGeoJSON(filtered), [filtered]);
 
-  // Padding that centres a pin in the visible map area above the sheet.
-  // At peek the sheet is mostly hidden — use full screen height.
-  function flyPadding() {
-    const h = typeof window !== 'undefined' ? window.innerHeight : 700;
-    if (sheetState === 'peek') return { top: 80, bottom: 80, left: 40, right: 40 };
-    return { top: 80, bottom: Math.round(h - getSnapY(sheetState)), left: 40, right: 40 };
-  }
-
-  // Animation durations to match the location map — faster when more map is visible.
-  // pinTap: matches MapView handlePinClick (600ms)
-  // cardFocus: matches MapView handleCardFocus (400ms)
-  function flyDuration(kind: 'pin' | 'card'): number {
-    if (kind === 'pin') {
-      // peek → most map visible, full → small strip; mirror MapView pin-tap (600ms base)
-      if (sheetState === 'full') return 450;
-      if (sheetState === 'half') return 500;
-      return 600;
-    }
-    // card hover: snappier — mirrors MapView handleCardFocus (400ms)
-    if (sheetState === 'full') return 300;
-    if (sheetState === 'half') return 400;
-    return 450;
-  }
-
-  // Sync unclustered slugs after each map idle
-  const updateUnclustered = useCallback(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    const features = map.querySourceFeatures('tenants-source', {
-      filter: ['!', ['has', 'point_count']],
-    });
-    const slugs = new Set(
-      features.map((f) => f.properties?.slug as string).filter(Boolean)
-    );
-    setUnclusteredSlugs((prev) =>
-      prev.size === slugs.size && [...slugs].every((s) => prev.has(s)) ? prev : slugs
-    );
-  }, []);
-
-  // Fit bounds on load
-  const handleMapLoad = useCallback(() => {
-    if (!mapRef.current || filtered.length === 0) return;
-    if (filtered.length === 1) {
-      mapRef.current.flyTo({ center: [filtered[0].default_lng, filtered[0].default_lat], zoom: 10 });
-      return;
-    }
-    const lngs = filtered.map((t) => t.default_lng);
-    const lats = filtered.map((t) => t.default_lat);
-    mapRef.current.fitBounds(
-      [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]],
-      { padding: 80, maxZoom: 12, duration: 0 }
-    );
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Re-fit when search changes
-  const didInitialFit = useRef(false);
-  useEffect(() => {
-    if (!didInitialFit.current) return;
-    if (!mapRef.current || filtered.length === 0) return;
-    if (filtered.length === 1) {
-      mapRef.current.flyTo({ center: [filtered[0].default_lng, filtered[0].default_lat], zoom: 10 });
-      return;
-    }
-    const lngs = filtered.map((t) => t.default_lng);
-    const lats = filtered.map((t) => t.default_lat);
-    mapRef.current.fitBounds(
-      [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]],
-      { padding: 80, maxZoom: 12 }
-    );
-  }, [filtered]);
-
-  // Cluster click — expand
-  const handleMapClick = useCallback((e: MapMouseEvent) => {
-    const features = e.features;
-    if (!features || features.length === 0) return;
-    const feature = features[0];
-    if (!feature.properties?.cluster) return;
-    const clusterId = feature.properties.cluster_id as number;
-    const source = mapRef.current?.getSource('tenants-source') as any;
-    if (!source) return;
-    source.getClusterExpansionZoom(clusterId, (err: Error | null, zoom: number) => {
-      if (err || !mapRef.current) return;
-      const coords = (feature.geometry as GeoJSON.Point).coordinates as [number, number];
-      mapRef.current.flyTo({ center: coords, zoom });
-    });
-  }, []);
-
-  // Single tap on a list card — open guide/overlay immediately (map flies alongside)
-  function handleListItemClick(t: Tenant) {
-    activeSlugRef.current = t.slug;
-    setActiveSlug(t.slug);
-    mapRef.current?.flyTo({
-      center: [t.default_lng, t.default_lat],
-      zoom: 12,
-      duration: flyDuration('card'),
-      padding: flyPadding(),
-    });
-    if (myGuides.includes(t.slug)) {
-      router.push('/' + t.slug);
-    } else {
-      setOverlayTenant(t);
-    }
-  }
-
-  const handlePinClick = useCallback((slug: string, lng: number, lat: number) => {
-    const t = tenants.find((x) => x.slug === slug);
-    if (!t) return;
-
-    if (activeSlugRef.current === slug) {
-      // Second tap — open guide directly if owned, otherwise show overlay
-      if (myGuides.includes(slug)) {
-        router.push('/' + slug);
+  // Opening a guide: owned → straight in; otherwise the overlay
+  const openGuide = useCallback(
+    (t: Tenant) => {
+      if (myGuides.includes(t.slug)) {
+        router.push('/' + t.slug);
       } else {
         setOverlayTenant(t);
       }
-      return;
-    }
+    },
+    [myGuides, router]
+  );
 
-    // First tap — highlight + fly to
-    activeSlugRef.current = slug;
-    setActiveSlug(slug);
-    mapRef.current?.flyTo({ center: [lng, lat], zoom: 12, duration: flyDuration('pin'), padding: flyPadding() });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tenants, sheetState, myGuides, router]);
+  function exploreDestination(ts: Tenant[], label: string) {
+    const lngs = ts.map((t) => t.default_lng);
+    const lats = ts.map((t) => t.default_lat);
+    setCamera(
+      ts.length === 1
+        ? { center: [ts[0].default_lng, ts[0].default_lat], zoom: 11 }
+        : { bounds: [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]] }
+    );
+    setSearchLabel(label);
+    setView('map');
+  }
 
   return (
-    <div className="relative w-full h-dvh overflow-hidden bg-stone-100">
-      {/* Search bar */}
-      <div className="absolute top-4 left-4 right-4 z-10">
-        <div className="flex items-center gap-2 bg-white/95 backdrop-blur rounded-2xl px-4 py-3 shadow-lg border border-white/50">
-          <Search className="w-4 h-4 text-stone-400 shrink-0" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search guides…"
-            className="flex-1 bg-transparent text-sm text-stone-900 placeholder:text-stone-400 outline-none"
-          />
-          {searchQuery && (
-            <button onClick={() => setSearchQuery('')} className="text-stone-400 hover:text-stone-600 text-xs">
-              Clear
-            </button>
-          )}
-        </div>
-      </div>
+    <div className="relative w-full h-dvh overflow-hidden bg-stone-50">
+      {/* Explore (map mode) + Nearby share the map; Explore cards is the landing */}
+      {mapVisible ? (
+        <ResultsMap
+          tenants={tenants}
+          activeType={activeType}
+          onTypeChange={setActiveType}
+          initialCamera={camera}
+          searchLabel={searchLabel}
+          onClearSearch={() => setSearchLabel(null)}
+          onOpenSearch={() => setSearchOpen(true)}
+          onBackToCards={() => { setActiveTab('explore'); setView('cards'); }}
+          onOpenGuide={openGuide}
+          onSheetStateChange={setMapSheetState}
+          sheetRequest={sheetRequest}
+          userLocation={userLocation}
+        />
+      ) : activeTab === 'explore' ? (
+        <Landing
+          tenants={tenants}
+          activeType={activeType}
+          onTypeChange={setActiveType}
+          onOpenSearch={() => setSearchOpen(true)}
+          onOpenGuide={openGuide}
+          onExploreDestination={exploreDestination}
+        />
+      ) : null}
 
-      {/* Map */}
-      <Map
-        ref={mapRef}
-        mapboxAccessToken={process.env.NEXT_PUBLIC_MAPBOX_TOKEN}
-        mapStyle="mapbox://styles/mapbox/streets-v12"
-        initialViewState={{ longitude: 0, latitude: 20, zoom: 2 }}
-        style={{ width: '100%', height: '100%' }}
-        interactiveLayerIds={['clusters']}
-        onClick={handleMapClick}
-        onDragStart={() => { activeSlugRef.current = null; setActiveSlug(null); snapTo('peek'); }}
-        onIdle={updateUnclustered}
-        onLoad={() => {
-          didInitialFit.current = true;
-          handleMapLoad();
-          updateUnclustered();
-        }}
-      >
-        <Source
-          id="tenants-source"
-          type="geojson"
-          data={geoJSON}
-          cluster={true}
-          clusterMaxZoom={10}
-          clusterRadius={50}
+      {/* Cards → Map floating toggle (landing only) */}
+      {activeTab === 'explore' && view === 'cards' && (
+        <button
+          onClick={() => { setCamera(null); setSearchLabel(null); setView('map'); }}
+          className="absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-4 py-2.5 rounded-full bg-stone-900 text-white text-sm font-medium shadow-xl"
+          style={{ bottom: NAV_MB + NAV_HEIGHT + 12 }}
         >
-          <Layer
-            id="clusters"
-            type="circle"
-            filter={['has', 'point_count']}
-            paint={{
-              'circle-color': '#1c1917',
-              'circle-radius': ['step', ['get', 'point_count'], 22, 5, 28, 10, 34],
-              'circle-stroke-width': 2,
-              'circle-stroke-color': '#ffffff',
-            }}
-          />
-          <Layer
-            id="cluster-count"
-            type="symbol"
-            filter={['has', 'point_count']}
-            layout={{
-              'text-field': '{point_count_abbreviated}',
-              'text-font': ['DIN Offc Pro Medium', 'Arial Unicode MS Bold'],
-              'text-size': 13,
-            }}
-            paint={{ 'text-color': '#ffffff' }}
-          />
-        </Source>
+          Map
+          <MapTrifold weight="bold" size={15} />
+        </button>
+      )}
 
-        {/* Individual guide pins */}
-        {filtered.map((t) => {
-          if (!unclusteredSlugs.has(t.slug)) return null;
-          const isActive = activeSlug === t.slug;
-          return (
-            <Marker
-              key={t.slug}
-              longitude={t.default_lng}
-              latitude={t.default_lat}
-              anchor="bottom"
-              onClick={(e) => e.originalEvent.stopPropagation()}
-            >
+      {/* Other tabs — full-screen panels */}
+      {activeTab !== 'explore' && activeTab !== 'guides' && (
+        <div
+          className="absolute inset-0 overflow-y-auto overscroll-contain bg-stone-50 px-4 pt-5"
+          style={{ paddingBottom: NAV_HEIGHT + NAV_MB + 24 }}
+        >
+          {activeTab === 'trips' && (
+            <>
+              <h1 className="font-serif text-2xl font-semibold text-stone-900 mb-4">Trips</h1>
+
               <button
-                aria-label={t.name}
-                onClick={() => handlePinClick(t.slug, t.default_lng, t.default_lat)}
-                className={`flex items-center border-2 border-white text-white transition-all duration-200 shadow-md rounded-full ${
-                  isActive
-                    ? 'bg-amber-700 scale-110 gap-1.5 px-2.5 py-1 text-xs font-medium'
-                    : 'bg-stone-900 hover:scale-105 w-7 h-7 justify-center'
-                }`}
+                onClick={() => {
+                  const target = myGuideTenants[0] ?? tenants[0];
+                  if (target) router.push(`/${target.slug}/plan`);
+                }}
+                className="w-full flex items-center gap-3.5 p-4 mb-4 rounded-2xl bg-stone-900 text-white text-left active:scale-[0.98] transition-transform"
               >
-                {(() => { const PinIcon = guidePinIcon(t); return <PinIcon weight="bold" size={13} />; })()}
-                {isActive && (
-                  <span className="max-w-[8rem] truncate">{t.name}</span>
-                )}
+                <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
+                  <Sparkle weight="fill" size={20} />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-semibold leading-snug">Build a trip with AI</p>
+                  <p className="text-xs text-white/55 mt-0.5">Tell us what you want — we&apos;ll plan it</p>
+                </div>
+                <ArrowRight className="w-4 h-4 text-white/50 shrink-0" />
               </button>
-            </Marker>
-          );
-        })}
-      </Map>
 
-      {/* Bottom sheet — extends to screen bottom, nav bar floats above it */}
-      <motion.div
-        className="absolute left-0 right-0 bottom-0 z-20 flex flex-col bg-white rounded-t-3xl shadow-2xl"
-        style={{ top: y }}
-      >
-        {/* Drag handle */}
-        <motion.div
-          className="pt-3 pb-2 flex flex-col items-center cursor-grab active:cursor-grabbing touch-none"
-          drag="y"
-          dragConstraints={{ top: 0, bottom: 0 }}
-          onDrag={(_, info) => {
-            const next = y.get() + info.delta.y;
-            if (next >= 0) y.set(next);
-          }}
-          onDragEnd={onDragEnd}
-          dragElastic={0}
-        >
-          <div className="w-10 h-1 rounded-full bg-stone-300" />
-        </motion.div>
-
-        {/* Content — hidden at peek */}
-        {sheetState !== 'peek' && (
-          <div className="flex-1 overflow-y-auto overscroll-contain" style={{ paddingBottom: NAV_H + 24 }}>
-            <div className="px-4">
-              {/* Nearby — full guide list */}
-              {activeTab === 'my-guides' && (
-                <>
-                  {filtered.length === 0 ? (
-                    <p className="text-center text-stone-400 py-12 text-sm">No guides found.</p>
-                  ) : (
-                    <ul className="space-y-1">
-                      {filtered.map((t) => (
-                        <GuideListCard
-                          key={t.slug}
-                          tenant={t}
-                          active={activeSlug === t.slug}
-                          onClick={() => handleListItemClick(t)}
-                        />
-                      ))}
-                    </ul>
-                  )}
-                </>
+              {myGuideTenants.length > 0 && (
+                <div className="mb-5">
+                  <p className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-2">My guides</p>
+                  <ul className="space-y-1 -mx-1">
+                    {myGuideTenants.map((t) => (
+                      <li key={t.slug}>
+                        <GuideCard tenant={t} onClick={() => openGuide(t)} />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               )}
 
-              {/* Trips — AI builder + named collections */}
-              {activeTab === 'trips' && (
-                <div className="pt-1">
-                  {/* Build a trip with AI */}
-                  <button
-                    onClick={() => {
-                      const target = myGuideTenants[0] ?? tenants[0];
-                      if (target) router.push(`/${target.slug}/plan`);
+              <p className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-3">Collections</p>
+
+              {creatingTrip ? (
+                <div className="flex gap-2 mb-4">
+                  <input
+                    autoFocus
+                    type="text"
+                    value={newTripName}
+                    onChange={(e) => setNewTripName(e.target.value)}
+                    placeholder="Trip name…"
+                    className="flex-1 px-4 py-2.5 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-stone-900"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && newTripName.trim()) createTrip(newTripName);
+                      if (e.key === 'Escape') { setCreatingTrip(false); setNewTripName(''); }
                     }}
-                    className="w-full flex items-center gap-3.5 p-4 mb-4 rounded-2xl bg-stone-900 text-white text-left active:scale-[0.98] transition-transform"
+                  />
+                  <button
+                    onClick={() => { if (newTripName.trim()) createTrip(newTripName); }}
+                    disabled={!newTripName.trim()}
+                    className="px-4 py-2.5 rounded-xl bg-stone-900 text-white text-sm font-medium disabled:opacity-40"
                   >
-                    <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
-                      <Sparkle weight="fill" size={20} />
+                    Create
+                  </button>
+                  <button
+                    onClick={() => { setCreatingTrip(false); setNewTripName(''); }}
+                    className="px-3.5 py-2.5 rounded-xl border border-stone-200 text-stone-400 text-sm"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => setCreatingTrip(true)}
+                  className="w-full flex items-center justify-center gap-2 py-3 mb-4 rounded-xl border-2 border-dashed border-stone-200 text-stone-400 text-sm font-medium hover:border-stone-300 hover:text-stone-600 transition-colors"
+                >
+                  <Plus weight="bold" size={15} />
+                  Create a trip
+                </button>
+              )}
+
+              {trips.length === 0 ? (
+                <div className="text-center py-8">
+                  <MapPin weight="light" size={36} className="text-stone-200 mx-auto mb-3" />
+                  <p className="text-stone-400 text-sm">No trips yet.</p>
+                  <p className="text-stone-400 text-xs mt-1">Create a trip to organise your guides.</p>
+                </div>
+              ) : (
+                <ul className="space-y-1">
+                  {trips.map((trip) => (
+                    <TripCard key={trip.id} trip={trip} tenants={tenants} />
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+
+          {activeTab === 'messages' && (
+            <div className="text-center py-16">
+              <ChatCircle weight="light" size={40} className="text-stone-300 mx-auto mb-3" />
+              <p className="font-serif text-lg font-semibold text-stone-900 mb-1">Messages</p>
+              <p className="text-stone-400 text-sm">Chat with guide authors and locals.</p>
+              <p className="text-xs text-stone-300 mt-8 uppercase tracking-widest">Coming soon</p>
+            </div>
+          )}
+
+          {activeTab === 'profile' && (
+            <>
+              <h1 className="font-serif text-2xl font-semibold text-stone-900 mb-4">Profile</h1>
+              {!user ? (
+                <LoginPrompt
+                  email={loginEmail} onEmail={setLoginEmail}
+                  sent={loginSent} loading={loginLoading} error={loginError}
+                  onSubmit={sendMagicLink}
+                  heading="Sign in"
+                  sub="Access your guides, trips, and messages."
+                />
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex items-center gap-3 p-4 bg-white rounded-2xl border border-stone-100">
+                    <div className="w-11 h-11 rounded-full bg-gradient-to-br from-amber-100 to-amber-200 flex items-center justify-center shrink-0">
+                      <span className="text-base font-semibold text-amber-800">
+                        {user.email?.charAt(0).toUpperCase() ?? '?'}
+                      </span>
                     </div>
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm font-semibold leading-snug">Build a trip with AI</p>
-                      <p className="text-xs text-white/55 mt-0.5">Tell us what you want — we'll plan it</p>
+                      <p className="text-sm font-semibold text-stone-900 truncate">{user.email}</p>
+                      <p className="text-xs text-stone-400 mt-0.5">
+                        {myGuides.length} saved guide{myGuides.length !== 1 ? 's' : ''}
+                      </p>
                     </div>
-                    <ArrowRight className="w-4 h-4 text-white/50 shrink-0" />
+                  </div>
+                  <button
+                    onClick={() => router.push('/account')}
+                    className="w-full flex items-center justify-between px-4 py-3 rounded-2xl bg-white border border-stone-100 text-sm font-medium text-stone-700 hover:bg-stone-50 transition-colors"
+                  >
+                    Account settings
+                    <ArrowRight className="w-4 h-4 text-stone-400" />
                   </button>
-
-                  {/* Purchased / saved guides */}
-                  {myGuideTenants.length > 0 && (
-                    <div className="mb-5">
-                      <p className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-2">My guides</p>
-                      <ul className="space-y-1">
-                        {myGuideTenants.map((t) => (
-                          <GuideListCard
-                            key={t.slug}
-                            tenant={t}
-                            active={activeSlug === t.slug}
-                            onClick={() => handleListItemClick(t)}
-                          />
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {/* Divider before collections */}
-                  <p className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-3">Collections</p>
-
-                  {/* Create trip inline form / button */}
-                  {creatingTrip ? (
-                    <div className="flex gap-2 mb-4">
-                      <input
-                        autoFocus
-                        type="text"
-                        value={newTripName}
-                        onChange={(e) => setNewTripName(e.target.value)}
-                        placeholder="Trip name…"
-                        className="flex-1 px-4 py-2.5 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-stone-900"
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && newTripName.trim()) createTrip(newTripName);
-                          if (e.key === 'Escape') { setCreatingTrip(false); setNewTripName(''); }
-                        }}
-                      />
-                      <button
-                        onClick={() => { if (newTripName.trim()) createTrip(newTripName); }}
-                        disabled={!newTripName.trim()}
-                        className="px-4 py-2.5 rounded-xl bg-stone-900 text-white text-sm font-medium disabled:opacity-40"
-                      >
-                        Create
-                      </button>
-                      <button
-                        onClick={() => { setCreatingTrip(false); setNewTripName(''); }}
-                        className="px-3.5 py-2.5 rounded-xl border border-stone-200 text-stone-400 text-sm"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      onClick={() => setCreatingTrip(true)}
-                      className="w-full flex items-center justify-center gap-2 py-3 mb-4 rounded-xl border-2 border-dashed border-stone-200 text-stone-400 text-sm font-medium hover:border-stone-300 hover:text-stone-600 transition-colors"
-                    >
-                      <Plus weight="bold" size={15} />
-                      Create a trip
-                    </button>
-                  )}
-
-                  {/* Trip list */}
-                  {trips.length === 0 ? (
-                    <div className="text-center py-8">
-                      <MapPin weight="light" size={36} className="text-stone-200 mx-auto mb-3" />
-                      <p className="text-stone-400 text-sm">No trips yet.</p>
-                      <p className="text-stone-400 text-xs mt-1">Create a trip to organise your guides.</p>
-                    </div>
-                  ) : (
-                    <ul className="space-y-1">
-                      {trips.map((trip) => (
-                        <TripCard
-                          key={trip.id}
-                          trip={trip}
-                          tenants={tenants}
-                        />
-                      ))}
-                    </ul>
-                  )}
+                  <button
+                    onClick={signOut}
+                    className="w-full py-3 rounded-full border border-stone-200 text-sm font-medium text-stone-600 hover:bg-stone-100 transition-colors"
+                  >
+                    Sign out
+                  </button>
                 </div>
               )}
+            </>
+          )}
+        </div>
+      )}
 
-              {activeTab === 'messages' && (
-                <div className="text-center py-12">
-                  <ChatCircle weight="light" size={40} className="text-stone-300 mx-auto mb-3" />
-                  <p className="font-serif text-lg font-semibold text-stone-900 mb-1">Messages</p>
-                  <p className="text-stone-400 text-sm">Chat with guide authors and locals.</p>
-                  <p className="text-xs text-stone-300 mt-8 uppercase tracking-widest">Coming soon</p>
-                </div>
-              )}
-
-              {activeTab === 'profile' && (
-                <>
-                  {!user ? (
-                    <LoginPrompt
-                      email={loginEmail} onEmail={setLoginEmail}
-                      sent={loginSent} loading={loginLoading} error={loginError}
-                      onSubmit={sendMagicLink}
-                      heading="Sign in"
-                      sub="Access your guides, trips, and messages."
-                    />
-                  ) : (
-                    <div className="py-6 space-y-4">
-                      <div className="flex items-center gap-3 p-4 bg-stone-50 rounded-2xl">
-                        <div className="w-11 h-11 rounded-full bg-gradient-to-br from-amber-100 to-amber-200 flex items-center justify-center shrink-0">
-                          <span className="text-base font-semibold text-amber-800">
-                            {user.email?.charAt(0).toUpperCase() ?? '?'}
-                          </span>
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm font-semibold text-stone-900 truncate">{user.email}</p>
-                          <p className="text-xs text-stone-400 mt-0.5">{myGuides.length} saved guide{myGuides.length !== 1 ? 's' : ''}</p>
-                        </div>
-                      </div>
-                      <button
-                        onClick={() => router.push('/account')}
-                        className="w-full flex items-center justify-between px-4 py-3 rounded-2xl bg-stone-50 text-sm font-medium text-stone-700 hover:bg-stone-100 transition-colors"
-                      >
-                        Account settings
-                        <ArrowRight className="w-4 h-4 text-stone-400" />
-                      </button>
-                      <button
-                        onClick={signOut}
-                        className="w-full py-3 rounded-full border border-stone-200 text-sm font-medium text-stone-600 hover:bg-stone-50 transition-colors"
-                      >
-                        Sign out
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-        )}
-      </motion.div>
-
-      {/* Floating bottom nav bar */}
-      <div
-        className="absolute left-5 right-5 z-30 flex items-center justify-around bg-white/95 backdrop-blur-md rounded-full px-1"
+      {/* Floating bottom nav — hidden in map mode until the sheet opens */}
+      <motion.div
+        className="absolute left-5 right-5 z-30 flex items-center justify-around bg-white/95 backdrop-blur-md rounded-full px-1 shadow-lg"
         style={{ bottom: NAV_MB, height: NAV_HEIGHT }}
+        initial={false}
+        animate={navHidden ? { y: NAV_HEIGHT + NAV_MB + 16, opacity: 0 } : { y: 0, opacity: 1 }}
+        transition={{ type: 'spring', stiffness: 380, damping: 38 }}
       >
         {([
-          { id: 'explore',   label: 'Explore',   Icon: MagnifyingGlass },
-          { id: 'my-guides', label: 'Guides',    Icon: MapPin },
-          { id: 'trips',     label: 'Trips',     Icon: Heart },
-          { id: 'messages',  label: 'Messages',  Icon: ChatCircle },
-          { id: 'profile',   label: 'Profile',   Icon: UserIcon },
+          { id: 'explore',  label: 'Explore',  Icon: MagnifyingGlass },
+          { id: 'guides',   label: 'Nearby',   Icon: NavigationArrow },
+          { id: 'trips',    label: 'Trips',    Icon: Heart },
+          { id: 'messages', label: 'Messages', Icon: ChatCircle },
+          { id: 'profile',  label: 'Profile',  Icon: UserIcon },
         ] as { id: Tab; label: string; Icon: Icon }[]).map(({ id, label, Icon }) => {
           const active = activeTab === id;
           const badge = id === 'trips' && trips.length > 0 ? trips.length : null;
           return (
             <button
               key={id}
-              onClick={() => {
-                setActiveTab(id);
-                if (id === 'explore') {
-                  snapTo('peek');
-                } else if (sheetState === 'peek') {
-                  snapTo('half');
-                }
-              }}
+              onClick={() => (id === 'guides' ? openNearby() : setActiveTab(id))}
               className={`relative flex flex-col items-center gap-0.5 flex-1 py-1.5 transition-colors ${
                 active ? 'text-stone-900' : 'text-stone-400'
               }`}
@@ -708,7 +471,35 @@ export function DiscoverClient({ tenants }: Props) {
             </button>
           );
         })}
-      </div>
+      </motion.div>
+
+      {/* Location notice — shown when exact location is unavailable */}
+      {locNotice && (
+        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-40 max-w-[90%]">
+          <div className="bg-stone-900 text-white text-xs px-4 py-2.5 rounded-full shadow-lg text-center">
+            {locNotice}
+          </div>
+        </div>
+      )}
+
+      {/* Search overlay */}
+      {searchOpen && (
+        <SearchOverlay
+          tenants={tenants}
+          onClose={() => setSearchOpen(false)}
+          onSelectPlace={(cam, label) => {
+            setSearchOpen(false);
+            setCamera(cam);
+            setSearchLabel(label);
+            setActiveTab('explore');
+            setView('map');
+          }}
+          onSelectGuide={(t) => {
+            setSearchOpen(false);
+            openGuide(t);
+          }}
+        />
+      )}
 
       {/* Guide overlay */}
       <GuideOverlay
@@ -723,7 +514,6 @@ export function DiscoverClient({ tenants }: Props) {
         onGetGuide={async (slug) => {
           const t = tenants.find((x) => x.slug === slug);
           if (t && t.price_cents > 0) {
-            // Paid guide — through checkout (account creation happens there)
             router.push('/checkout/' + slug);
           } else {
             await addGuide(slug);
@@ -742,103 +532,21 @@ export function DiscoverClient({ tenants }: Props) {
   );
 }
 
-function GuideListCard({
-  tenant: t,
-  active,
-  onClick,
-}: {
-  tenant: Tenant;
-  active: boolean;
-  onClick: () => void;
-}) {
-  const reviews = getMockReviews(t.slug);
-  const rating = avgRating(reviews);
-  return (
-    <li>
-      <button
-        type="button"
-        onClick={onClick}
-        className={`w-full flex gap-3 p-3 -mx-1 rounded-xl transition-colors text-left ${
-          active ? 'bg-stone-100' : 'hover:bg-stone-50'
-        }`}
-      >
-        <div className="relative w-16 h-16 shrink-0 rounded-xl overflow-hidden bg-gradient-to-br from-stone-100 to-stone-200">
-          {t.hero_image && (
-            <Image src={t.hero_image} alt={t.name} fill sizes="64px" className="object-cover" />
-          )}
-        </div>
-        <div className="flex-1 min-w-0">
-          <p className="font-serif text-base font-semibold text-stone-900 truncate">{t.name}</p>
-          <div className="flex items-center gap-1.5 mt-0.5 text-xs">
-            {rating > 0 && (
-              <>
-                <span className="text-amber-500">★</span>
-                <span className="font-medium text-stone-700">{rating.toFixed(1)}</span>
-                <span className="text-stone-300">·</span>
-              </>
-            )}
-            <span className="text-stone-500">
-              {t.price_cents > 0 ? formatPrice(t.price_cents, t.currency) : 'Free'}
-            </span>
-            {t.author_name && (
-              <>
-                <span className="text-stone-300">·</span>
-                <span className="text-stone-400 truncate">by {t.author_name}</span>
-              </>
-            )}
-          </div>
-          {t.description && (
-            <p className="text-xs text-stone-500 mt-0.5 line-clamp-1">{t.description}</p>
-          )}
-        </div>
-        <ArrowRight className="w-4 h-4 text-stone-400 shrink-0 self-center" />
-      </button>
-    </li>
-  );
-}
-
 function TripCard({ trip, tenants }: { trip: Trip; tenants: Tenant[] }) {
   const guides = tenants.filter((t) => trip.guides.includes(t.slug));
-  const preview = guides.slice(0, 3);
-  const extra = guides.length - preview.length;
   return (
     <li>
       <button
         type="button"
-        className="w-full flex gap-3 p-3 -mx-1 rounded-xl hover:bg-stone-50 transition-colors text-left"
+        className="w-full flex gap-3 p-3 -mx-1 rounded-xl hover:bg-white transition-colors text-left"
       >
-        {/* Thumbnail stack */}
-        <div className="relative shrink-0 w-16 h-16">
-          {preview.length === 0 ? (
-            <div className="w-16 h-16 rounded-xl bg-gradient-to-br from-stone-100 to-stone-200 flex items-center justify-center">
-              <MapPin weight="light" size={22} className="text-stone-300" />
-            </div>
-          ) : (
-            <div className="relative w-16 h-16">
-              {preview.map((t, i) => (
-                <div
-                  key={t.slug}
-                  className="absolute rounded-lg overflow-hidden border-2 border-white bg-gradient-to-br from-stone-100 to-stone-200"
-                  style={{
-                    width: 40, height: 40,
-                    top: i * 8, left: i * 8,
-                    zIndex: preview.length - i,
-                  }}
-                >
-                  {t.hero_image && (
-                    <Image src={t.hero_image} alt={t.name} fill sizes="40px" className="object-cover" />
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
+        <div className="w-16 h-16 rounded-xl bg-gradient-to-br from-stone-100 to-stone-200 flex items-center justify-center shrink-0">
+          <MapPin weight="light" size={22} className="text-stone-300" />
         </div>
         <div className="flex-1 min-w-0 self-center">
           <p className="font-serif text-base font-semibold text-stone-900 truncate">{trip.name}</p>
           <p className="text-xs text-stone-400 mt-0.5">
-            {guides.length === 0
-              ? 'No guides yet'
-              : `${guides.length} guide${guides.length !== 1 ? 's' : ''}${extra > 0 ? ` · +${extra} more` : ''}`}
+            {guides.length === 0 ? 'No guides yet' : `${guides.length} guide${guides.length !== 1 ? 's' : ''}`}
           </p>
         </div>
         <ArrowRight className="w-4 h-4 text-stone-400 shrink-0 self-center" />
@@ -869,7 +577,7 @@ function LoginPrompt({
     );
   }
   return (
-    <div className="py-8">
+    <div className="py-4">
       <div className="text-center mb-6">
         <UserCircle weight="light" size={36} className="text-stone-300 mx-auto mb-3" />
         <h2 className="font-serif text-lg font-semibold text-stone-900 mb-1">{heading}</h2>
@@ -881,7 +589,7 @@ function LoginPrompt({
           value={email}
           onChange={(e) => onEmail(e.target.value)}
           placeholder="you@example.com"
-          className="w-full px-4 py-3 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-stone-900"
+          className="w-full px-4 py-3 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-stone-900 bg-white"
           onKeyDown={(e) => e.key === 'Enter' && onSubmit()}
         />
         {error && <p className="text-sm text-red-500">{error}</p>}

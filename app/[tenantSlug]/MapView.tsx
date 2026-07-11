@@ -61,7 +61,7 @@ export function MapView({ tenant, locations, preview = false }: Props) {
   const activeLocationIdRef = useRef<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeType, setActiveType] = useState<string | null>(null);
-  const [sheetState, setSheetState] = useState<'peek' | 'half' | 'full'>('peek');
+  const [sheetState, setSheetState] = useState<'peek' | 'half' | 'full'>('half');
   const [openLocation, setOpenLocation] = useState<LocationWithImages | null>(null);
   const userMovedMap = useRef(false);
 
@@ -226,7 +226,7 @@ export function MapView({ tenant, locations, preview = false }: Props) {
         onLoad={() => {
           if (!mapRef.current || locations.length === 0) return;
           const h = mapRef.current.getContainer().offsetHeight;
-          const pad = { top: 80, bottom: sheetBottomPadding(h, 'peek'), left: 40, right: 40 };
+          const pad = { top: 80, bottom: sheetBottomPadding(h, 'half'), left: 40, right: 40 };
           if (locations.length === 1) {
             mapRef.current.flyTo({ center: [locations[0].lng, locations[0].lat], zoom: 14, padding: pad, duration: 0 });
             return;

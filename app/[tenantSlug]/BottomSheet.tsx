@@ -52,7 +52,7 @@ export function BottomSheet({
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerHeight, setContainerHeight] = useState(0);
-  const [sheetState, setSheetState] = useState<SheetState>('peek');
+  const [sheetState, setSheetState] = useState<SheetState>('half');
   const y = useMotionValue(0);
 
   // snap positions (y offset from top of sheet container)
@@ -69,7 +69,9 @@ export function BottomSheet({
     snapY.full = h * 0.05;
     snapY.half = h * 0.48;
     snapY.peek = h * 0.92;
-    y.set(snapY.peek);
+    // Venue list opens at half over the map
+    y.set(snapY.half);
+    onSheetStateChange?.('half');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

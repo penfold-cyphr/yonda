@@ -27,8 +27,7 @@ export function GuideOverlay({ tenant, allTenants, isOwned, project, onClose, on
   useEffect(() => {
     if (!tenant) return;
     setDisplay(true);
-    const h = window.innerHeight;
-    y.set(h);
+    y.set(window.innerHeight);
     animate(y, 0, { type: 'spring', stiffness: 400, damping: 40 });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenant?.slug]);
