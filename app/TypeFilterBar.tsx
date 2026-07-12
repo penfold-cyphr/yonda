@@ -1,5 +1,6 @@
 'use client';
 
+import { Heart } from '@phosphor-icons/react';
 import { GUIDE_TYPE_INFO } from './GuideDetail';
 
 const TYPES = Object.entries(GUIDE_TYPE_INFO) as [
@@ -19,6 +20,12 @@ export function TypeFilterBar({
   return (
     <div className={`flex gap-2 overflow-x-auto no-scrollbar ${className}`}>
       <Chip label="All" selected={active === null} onClick={() => onChange(null)} />
+      <Chip
+        label="Saved"
+        icon={<Heart weight={active === 'saved' ? 'fill' : 'bold'} size={12} />}
+        selected={active === 'saved'}
+        onClick={() => onChange(active === 'saved' ? null : 'saved')}
+      />
       {TYPES.map(([key, info]) => {
         const Icon = info.icon;
         return (

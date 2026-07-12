@@ -22,15 +22,22 @@ export default async function TenantHomePage({
 
   if (!tenant) notFound();
 
-  const { data: locations } = await supabase
+  // Route guides are a sequence of stops, not a browsable list — order by
+  // the author-assigned stop order instead of featured-first.
+  let locationsQuery = supabase
     .from('locations')
     .select(`
       *,
       location_images ( id, url, alt, sort_order )
     `)
     .eq('tenant_id', tenant.id)
-    .eq('is_published', true)
-    .order('featured', { ascending: false });
+    .eq('is_published', true);
+
+  locationsQuery = tenant.guide_type === 'route'
+    ? locationsQuery.order('sequence', { ascending: true, nullsFirst: false })
+    : locationsQuery.order('featured', { ascending: false });
+
+  const { data: locations } = await locationsQuery;
 
   return (
     <MapView

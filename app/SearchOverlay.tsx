@@ -3,8 +3,8 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import Image from 'next/image';
 import { motion, useMotionValue, animate, PanInfo } from 'framer-motion';
-import { ArrowLeft, Search, MapPin, Clock } from 'lucide-react';
-import { geocodePlaces, type GeocodeResult } from '@/lib/geocode';
+import { ArrowLeft, Search, Clock, Navigation, Globe, Building2, Landmark } from 'lucide-react';
+import { geocodePlaces, type GeocodeResult, type PlaceType } from '@/lib/geocode';
 import { cameraFor, prettyDestination, type Camera } from '@/lib/geo';
 import type { Tenant } from '@/types/database';
 
@@ -25,11 +25,20 @@ function pushRecent(r: RecentSearch) {
   try { localStorage.setItem(RECENTS_KEY, JSON.stringify(next)); } catch {}
 }
 
+// Country gets its own icon; region/place/locality/neighborhood read as
+// "city"-ish; a poi (named venue, monument, park…) reads as a landmark.
+function iconForPlaceType(type: PlaceType) {
+  if (type === 'country') return Globe;
+  if (type === 'poi') return Landmark;
+  return Building2;
+}
+
 type Props = {
   tenants: Tenant[];
   onClose: () => void;
   onSelectPlace: (camera: Camera, label: string) => void;
   onSelectGuide: (tenant: Tenant) => void;
+  onNearby: () => void;
 };
 
 // Sheet snap points — card top as a fraction of viewport height
@@ -38,7 +47,7 @@ function getSnapY(state: 'tall' | 'half') {
   return state === 'tall' ? h * 0.1 : h * 0.5;
 }
 
-export function SearchOverlay({ tenants, onClose, onSelectPlace, onSelectGuide }: Props) {
+export function SearchOverlay({ tenants, onClose, onSelectPlace, onSelectGuide, onNearby }: Props) {
   const [query, setQuery] = useState('');
   const [places, setPlaces] = useState<GeocodeResult[]>([]);
   const [recents, setRecents] = useState<RecentSearch[]>([]);
@@ -167,6 +176,20 @@ export function SearchOverlay({ tenants, onClose, onSelectPlace, onSelectGuide }
         <div className="flex-1 overflow-y-auto overscroll-contain px-4 pb-8">
         {query.trim().length < 2 ? (
           <>
+            {/* Nearby — quick action, geolocates and opens the map */}
+            <button
+              onClick={onNearby}
+              className="w-full flex items-center gap-3 py-2.5 text-left mb-2"
+            >
+              <div className="w-9 h-9 rounded-xl bg-amber-50 flex items-center justify-center shrink-0">
+                <Navigation className="w-4 h-4 text-amber-700" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium text-stone-900">Nearby</p>
+                <p className="text-xs text-stone-400">Guides around you</p>
+              </div>
+            </button>
+
             {/* Recents */}
             {recents.length > 0 && (
               <section className="mb-6">
@@ -222,28 +245,31 @@ export function SearchOverlay({ tenants, onClose, onSelectPlace, onSelectGuide }
             {places.length > 0 && (
               <section className="mb-5">
                 <h2 className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-2">Places</h2>
-                {places.map((p) => (
-                  <button
-                    key={p.id}
-                    onClick={() =>
-                      selectPlace(
-                        p.bbox
-                          ? { bounds: [[p.bbox[0], p.bbox[1]], [p.bbox[2], p.bbox[3]]] }
-                          : { center: [p.lng, p.lat], zoom: 12 },
-                        p.name
-                      )
-                    }
-                    className="w-full flex items-center gap-3 py-2.5 text-left"
-                  >
-                    <div className="w-9 h-9 rounded-xl bg-stone-100 flex items-center justify-center shrink-0">
-                      <MapPin className="w-4 h-4 text-stone-400" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-stone-900 truncate">{p.name}</p>
-                      <p className="text-xs text-stone-400 truncate">{p.placeName}</p>
-                    </div>
-                  </button>
-                ))}
+                {places.map((p) => {
+                  const PlaceIcon = iconForPlaceType(p.placeType);
+                  return (
+                    <button
+                      key={p.id}
+                      onClick={() =>
+                        selectPlace(
+                          p.bbox
+                            ? { bounds: [[p.bbox[0], p.bbox[1]], [p.bbox[2], p.bbox[3]]] }
+                            : { center: [p.lng, p.lat], zoom: 12 },
+                          p.name
+                        )
+                      }
+                      className="w-full flex items-center gap-3 py-2.5 text-left"
+                    >
+                      <div className="w-9 h-9 rounded-xl bg-stone-100 flex items-center justify-center shrink-0">
+                        <PlaceIcon className="w-4 h-4 text-stone-400" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-medium text-stone-900 truncate">{p.name}</p>
+                        <p className="text-xs text-stone-400 truncate">{p.placeName}</p>
+                      </div>
+                    </button>
+                  );
+                })}
               </section>
             )}
 

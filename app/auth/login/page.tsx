@@ -1,33 +1,42 @@
 'use client';
 
 import { useState, Suspense } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { ArrowLeft } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 
 function LoginForm() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const redirect = searchParams.get('redirect') ?? '/';
   const [email, setEmail] = useState('');
+  const [code, setCode] = useState('');
   const [sent, setSent] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState('');
 
-  async function sendMagicLink() {
+  async function sendCode() {
     setLoading(true);
     setError('');
     const supabase = createClient();
-    const { error: err } = await supabase.auth.signInWithOtp({
-      email,
-      options: {
-        emailRedirectTo: `${window.location.origin}/auth/callback?redirect=${encodeURIComponent(redirect)}`,
-      },
-    });
+    const { error: err } = await supabase.auth.signInWithOtp({ email });
+    if (err) setError(err.message);
+    else setSent(true);
+    setLoading(false);
+  }
+
+  async function verifyCode() {
+    setVerifying(true);
+    setError('');
+    const supabase = createClient();
+    const { error: err } = await supabase.auth.verifyOtp({ email, token: code, type: 'email' });
     if (err) {
       setError(err.message);
-    } else {
-      setSent(true);
+      setVerifying(false);
+      return;
     }
-    setLoading(false);
+    router.push(redirect);
   }
 
   async function signInWithGoogle() {
@@ -42,10 +51,40 @@ function LoginForm() {
 
   if (sent) {
     return (
-      <div className="text-center">
-        <p className="text-2xl mb-3">✉️</p>
-        <h2 className="font-serif text-xl font-semibold text-stone-900 mb-2">Check your email</h2>
-        <p className="text-stone-500 text-sm">We sent a magic link to {email}.</p>
+      <div className="w-full max-w-sm mx-auto">
+        <div className="text-center mb-6">
+          <p className="text-2xl mb-3">✉️</p>
+          <h2 className="font-serif text-xl font-semibold text-stone-900 mb-2">Enter your code</h2>
+          <p className="text-stone-500 text-sm">We sent a 6-digit code to {email}.</p>
+        </div>
+        <div className="space-y-3">
+          <input
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+            placeholder="123456"
+            autoFocus
+            className="w-full px-4 py-3 rounded-xl border border-stone-300 text-center text-lg tracking-[0.5em] focus:outline-none focus:ring-2 focus:ring-stone-900"
+            onKeyDown={(e) => e.key === 'Enter' && code.length === 6 && verifyCode()}
+          />
+          {error && <p className="text-sm text-red-500">{error}</p>}
+          <button
+            onClick={verifyCode}
+            disabled={verifying || code.length !== 6}
+            className="w-full py-3 rounded-full bg-stone-900 text-white font-medium text-sm disabled:opacity-50"
+          >
+            {verifying ? 'Verifying…' : 'Verify code'}
+          </button>
+          <button
+            onClick={() => { setSent(false); setCode(''); setError(''); }}
+            className="w-full text-center text-xs text-stone-400"
+          >
+            Use a different email
+          </button>
+        </div>
       </div>
     );
   }
@@ -81,24 +120,38 @@ function LoginForm() {
           onChange={(e) => setEmail(e.target.value)}
           placeholder="you@example.com"
           className="w-full px-4 py-3 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-stone-900"
-          onKeyDown={(e) => e.key === 'Enter' && sendMagicLink()}
+          onKeyDown={(e) => e.key === 'Enter' && sendCode()}
         />
         {error && <p className="text-sm text-red-500">{error}</p>}
         <button
-          onClick={sendMagicLink}
+          onClick={sendCode}
           disabled={loading || !email}
           className="w-full py-3 rounded-full bg-stone-900 text-white font-medium text-sm disabled:opacity-50"
         >
-          {loading ? 'Sending…' : 'Send magic link'}
+          {loading ? 'Sending…' : 'Send code'}
         </button>
       </div>
     </div>
   );
 }
 
+function BackButton() {
+  const router = useRouter();
+  return (
+    <button
+      onClick={() => router.back()}
+      aria-label="Back"
+      className="absolute top-4 left-4 w-11 h-11 rounded-full bg-white/90 backdrop-blur shadow-md flex items-center justify-center"
+    >
+      <ArrowLeft className="w-4 h-4 text-stone-900" />
+    </button>
+  );
+}
+
 export default function LoginPage() {
   return (
-    <div className="min-h-dvh flex flex-col items-center justify-center px-5 bg-stone-50">
+    <div className="relative min-h-dvh flex flex-col items-center justify-center px-5 bg-stone-50">
+      <BackButton />
       <Suspense>
         <LoginForm />
       </Suspense>

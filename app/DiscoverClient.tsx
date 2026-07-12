@@ -1,12 +1,12 @@
 'use client';
 
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { motion } from 'framer-motion';
-import { ArrowRight } from 'lucide-react';
+import { motion, useMotionValue, animate, type PanInfo } from 'framer-motion';
+import { ArrowRight, Map as MapIcon, List } from 'lucide-react';
 import {
   MagnifyingGlass, MapPin, Heart, ChatCircle, User as UserIcon, UserCircle,
-  Sparkle, Plus, MapTrifold, NavigationArrow,
+  Sparkle, Plus,
 } from '@phosphor-icons/react';
 import type { Icon } from '@phosphor-icons/react';
 import type { User } from '@supabase/supabase-js';
@@ -16,7 +16,7 @@ import type { Camera } from '@/lib/geo';
 import { GuideCard } from './GuideCard';
 import { GuideOverlay } from './GuideOverlay';
 import { Landing } from './Landing';
-import { ResultsMap } from './ResultsMap';
+import { ResultsMap, type ResultsMapHandle } from './ResultsMap';
 import { SearchOverlay } from './SearchOverlay';
 import { Onboarding, ONBOARDING_KEY } from './Onboarding';
 import type { Tenant } from '@/types/database';
@@ -25,11 +25,16 @@ type Props = {
   tenants: Tenant[];
 };
 
-type Tab = 'explore' | 'guides' | 'trips' | 'messages' | 'profile';
+type Tab = 'explore' | 'trips' | 'messages' | 'profile';
 type Trip = { id: string; name: string; guides: string[]; createdAt: string };
 
 const NAV_HEIGHT = 56;
 const NAV_MB = 32;
+// Height of the panel's peek strip in map view — just tall enough to show
+// the drag handle and the type filter, nothing else, so filters stay
+// reachable without opening the full list. ResultsMap keeps its own
+// "guides in this area" bar clear of this same height.
+const PANEL_PEEK_HEIGHT = 88;
 
 export function DiscoverClient({ tenants }: Props) {
   const router = useRouter();
@@ -42,13 +47,39 @@ export function DiscoverClient({ tenants }: Props) {
   const [searchLabel, setSearchLabel] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [overlayTenant, setOverlayTenant] = useState<Tenant | null>(null);
-  const [mapSheetState, setMapSheetState] = useState<'peek' | 'half' | 'full'>('peek');
-  const [sheetRequest, setSheetRequest] = useState<{ state: 'peek' | 'half' | 'full'; n: number }>({ state: 'peek', n: 0 });
 
-  const mapVisible = (activeTab === 'explore' && view === 'map') || activeTab === 'guides';
+  // The explore list and the map's "guides in this area" list share one
+  // overlay panel. `panelMode` picks which content it shows: 'explore' is
+  // the curated browsing rails, 'area' is the map-viewport-driven list —
+  // recomputed each time the panel opens, based on whether the user has
+  // searched/navigated away (searchLabel set) since it last closed.
+  const [panelMode, setPanelMode] = useState<'explore' | 'area'>('explore');
+  const [areaGuides, setAreaGuides] = useState<Tenant[]>([]);
+  // The pin/card currently focused — shared between the map and the panel
+  // so tapping a card highlights + centres its pin, and vice versa.
+  const [focusedSlug, setFocusedSlug] = useState<string | null>(null);
+  const resultsMapRef = useRef<ResultsMapHandle>(null);
 
-  // In map mode the nav hides at peek and animates in when the sheet is open
-  const navHidden = mapVisible && mapSheetState === 'peek';
+  // Explore: the map stays mounted underneath at all times; the guide list
+  // (Landing) is a bottom-sheet overlay that slides up to 95% height over it
+  // rather than a separate full-screen page. In map view it doesn't fully
+  // hide — it rests as a peek strip at the bottom so the type filter stays
+  // visible and tappable while browsing the map.
+  const listY = useMotionValue(0);
+  useEffect(() => {
+    const h = window.innerHeight;
+    listY.set(view === 'cards' ? h * 0.05 : h - PANEL_PEEK_HEIGHT);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    const h = window.innerHeight;
+    animate(listY, view === 'cards' ? h * 0.05 : h - PANEL_PEEK_HEIGHT, { type: 'spring', stiffness: 350, damping: 38 });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+
+  // Nav hides while purely browsing the map — it floats above the panel
+  // again as soon as the list/area panel is fully open.
+  const navHidden = activeTab === 'explore' && view === 'map';
 
   // Nearby — map centred on the user, guides sheet open at half
   const [userLocation, setUserLocation] = useState<[number, number] | null>(null);
@@ -60,9 +91,9 @@ export function DiscoverClient({ tenants }: Props) {
   }
 
   async function openNearby() {
-    setActiveTab('guides');
+    setActiveTab('explore');
+    setView('map');
     setSearchLabel('Nearby');
-    setSheetRequest((s) => ({ state: 'half', n: s.n + 1 }));
 
     const fallbackToIp = async () => {
       // No GPS — approximate via IP so Nearby still lands somewhere real
@@ -138,8 +169,10 @@ export function DiscoverClient({ tenants }: Props) {
   // Auth
   const [user, setUser] = useState<User | null>(null);
   const [loginEmail, setLoginEmail] = useState('');
+  const [loginCode, setLoginCode] = useState('');
   const [loginSent, setLoginSent] = useState(false);
   const [loginLoading, setLoginLoading] = useState(false);
+  const [loginVerifying, setLoginVerifying] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [myGuides, setMyGuides] = useState<string[]>([]);
 
@@ -158,17 +191,35 @@ export function DiscoverClient({ tenants }: Props) {
     return () => subscription.unsubscribe();
   }, []);
 
-  async function sendMagicLink() {
+  async function sendLoginCode() {
     setLoginLoading(true);
     setLoginError('');
     const supabase = createClient();
-    const { error: err } = await supabase.auth.signInWithOtp({
-      email: loginEmail,
-      options: { emailRedirectTo: `${window.location.origin}/auth/callback?redirect=/` },
-    });
+    const { error: err } = await supabase.auth.signInWithOtp({ email: loginEmail });
     if (err) setLoginError(err.message);
     else setLoginSent(true);
     setLoginLoading(false);
+  }
+
+  async function verifyLoginCode() {
+    setLoginVerifying(true);
+    setLoginError('');
+    const supabase = createClient();
+    const { error: err } = await supabase.auth.verifyOtp({
+      email: loginEmail,
+      token: loginCode,
+      type: 'email',
+    });
+    if (err) setLoginError(err.message);
+    setLoginVerifying(false);
+  }
+
+  async function signInWithGoogle() {
+    const supabase = createClient();
+    await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: `${window.location.origin}/auth/callback?redirect=/` },
+    });
   }
 
   async function addGuide(slug: string) {
@@ -232,6 +283,64 @@ export function DiscoverClient({ tenants }: Props) {
     [myGuides, router]
   );
 
+  function toggleExploreView() {
+    if (view === 'cards') {
+      setView('map');
+    } else {
+      openPanel();
+    }
+  }
+
+  // Opening the panel (via toggle, drag, or tap): explore content by
+  // default, unless the user has already searched/navigated away — then
+  // show what's in this area.
+  function openPanel() {
+    setPanelMode(searchLabel ? 'area' : 'explore');
+    setView('cards');
+  }
+
+  // Drag handle — snaps the panel open or back to its peek strip
+  function onPanelDragEnd(_: unknown, info: PanInfo) {
+    const h = window.innerHeight;
+    const fullY = h * 0.05;
+    const peekY = h - PANEL_PEEK_HEIGHT;
+    const current = listY.get();
+    const velocity = info.velocity.y;
+    let target: 'cards' | 'map';
+    if (velocity < -300) target = 'cards';
+    else if (velocity > 300) target = 'map';
+    else target = Math.abs(current - fullY) <= Math.abs(current - peekY) ? 'cards' : 'map';
+    if (target === 'cards') openPanel();
+    else setView('map');
+  }
+
+  // Tapping a pin or a list card: first tap focuses (highlights + centres
+  // the pin), second tap opens the guide — shared by the map and the panel.
+  const focusGuide = useCallback((t: Tenant) => {
+    if (focusedSlug === t.slug) {
+      openGuide(t);
+      return;
+    }
+    setFocusedSlug(t.slug);
+    resultsMapRef.current?.flyToTenant(t);
+  }, [focusedSlug, openGuide]);
+
+  function openAreaList() {
+    setPanelMode('area');
+    setView('cards');
+  }
+
+  function backToExplore() {
+    setPanelMode('explore');
+    setCamera(null);
+    setSearchLabel(null);
+    setFocusedSlug(null);
+  }
+
+  function showAllInArea() {
+    resultsMapRef.current?.resetView();
+  }
+
   function exploreDestination(ts: Tenant[], label: string) {
     const lngs = ts.map((t) => t.default_lng);
     const lats = ts.map((t) => t.default_lat);
@@ -246,47 +355,82 @@ export function DiscoverClient({ tenants }: Props) {
 
   return (
     <div className="relative w-full h-dvh overflow-hidden bg-stone-50">
-      {/* Explore (map mode) + Nearby share the map; Explore cards is the landing */}
-      {mapVisible ? (
-        <ResultsMap
-          tenants={tenants}
-          activeType={activeType}
-          onTypeChange={setActiveType}
-          initialCamera={camera}
-          searchLabel={searchLabel}
-          onClearSearch={() => setSearchLabel(null)}
-          onOpenSearch={() => setSearchOpen(true)}
-          onBackToCards={() => { setActiveTab('explore'); setView('cards'); }}
-          onOpenGuide={openGuide}
-          onSheetStateChange={setMapSheetState}
-          sheetRequest={sheetRequest}
-          userLocation={userLocation}
-        />
-      ) : activeTab === 'explore' ? (
-        <Landing
-          tenants={tenants}
-          activeType={activeType}
-          onTypeChange={setActiveType}
-          onOpenSearch={() => setSearchOpen(true)}
-          onOpenGuide={openGuide}
-          onExploreDestination={exploreDestination}
-        />
-      ) : null}
+      {/* Explore — the map stays mounted underneath; the guide list slides
+          up over it as a 95%-height bottom sheet, driven by the same
+          `view` state the round map/list toggle buttons flip. */}
+      {activeTab === 'explore' && (
+        <>
+          <ResultsMap
+            ref={resultsMapRef}
+            tenants={tenants}
+            myGuides={myGuides}
+            activeType={activeType}
+            initialCamera={camera}
+            searchLabel={searchLabel}
+            onClearSearch={() => { setSearchLabel(null); setFocusedSlug(null); }}
+            onOpenSearch={() => setSearchOpen(true)}
+            onOpenGuide={openGuide}
+            focusedSlug={focusedSlug}
+            onFocusGuide={focusGuide}
+            onOpenAreaList={openAreaList}
+            onAreaListChange={(guides) => setAreaGuides(guides)}
+            showBack={searchLabel !== null}
+            onBack={backToExplore}
+            userLocation={userLocation}
+          />
+          <motion.div
+            className="absolute inset-x-0 bottom-0 z-20 rounded-t-3xl overflow-hidden shadow-2xl bg-stone-50 flex flex-col"
+            style={{ top: listY }}
+            onClick={() => { if (view === 'map') openPanel(); }}
+          >
+            {/* Drag handle — always visible, even at peek height; drag or
+                tap to open the panel, drag down to collapse it again */}
+            <motion.div
+              className="pt-3 pb-2 flex justify-center cursor-grab active:cursor-grabbing touch-none shrink-0"
+              drag="y"
+              dragConstraints={{ top: 0, bottom: 0 }}
+              onDrag={(_, info) => {
+                const h = window.innerHeight;
+                const fullY = h * 0.05;
+                const peekY = h - PANEL_PEEK_HEIGHT;
+                const next = listY.get() + info.delta.y;
+                listY.set(Math.min(Math.max(next, fullY), peekY));
+              }}
+              onDragEnd={onPanelDragEnd}
+              dragElastic={0}
+            >
+              <div className="w-10 h-1 rounded-full bg-stone-300" />
+            </motion.div>
 
-      {/* Cards → Map floating toggle (landing only) */}
-      {activeTab === 'explore' && view === 'cards' && (
-        <button
-          onClick={() => { setCamera(null); setSearchLabel(null); setView('map'); }}
-          className="absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-4 py-2.5 rounded-full bg-stone-900 text-white text-sm font-medium shadow-xl"
-          style={{ bottom: NAV_MB + NAV_HEIGHT + 12 }}
-        >
-          Map
-          <MapTrifold weight="bold" size={15} />
-        </button>
+            <Landing
+              tenants={tenants}
+              myGuides={user ? myGuideTenants : []}
+              activeType={activeType}
+              onTypeChange={setActiveType}
+              onOpenGuide={openGuide}
+              onExploreDestination={exploreDestination}
+              mode={panelMode}
+              expanded={view === 'cards'}
+              areaGuides={areaGuides}
+              focusedSlug={focusedSlug}
+              onFocusGuide={focusGuide}
+              onShowAllInArea={showAllInArea}
+            />
+          </motion.div>
+
+          {/* Map/list toggle — fixed above both the map and the sliding list */}
+          <button
+            onClick={toggleExploreView}
+            aria-label={view === 'cards' ? 'Switch to map view' : 'Switch to list view'}
+            className="absolute top-4 right-4 z-30 w-[52px] h-[52px] rounded-full bg-black/40 backdrop-blur-sm text-white shadow-lg flex items-center justify-center shrink-0"
+          >
+            {view === 'cards' ? <MapIcon className="w-5 h-5" /> : <List className="w-5 h-5" />}
+          </button>
+        </>
       )}
 
       {/* Other tabs — full-screen panels */}
-      {activeTab !== 'explore' && activeTab !== 'guides' && (
+      {activeTab !== 'explore' && (
         <div
           className="absolute inset-0 overflow-y-auto overscroll-contain bg-stone-50 px-4 pt-5"
           style={{ paddingBottom: NAV_HEIGHT + NAV_MB + 24 }}
@@ -396,8 +540,13 @@ export function DiscoverClient({ tenants }: Props) {
               {!user ? (
                 <LoginPrompt
                   email={loginEmail} onEmail={setLoginEmail}
-                  sent={loginSent} loading={loginLoading} error={loginError}
-                  onSubmit={sendMagicLink}
+                  code={loginCode} onCode={setLoginCode}
+                  sent={loginSent} loading={loginLoading}
+                  verifying={loginVerifying} error={loginError}
+                  onSubmit={sendLoginCode}
+                  onVerify={verifyLoginCode}
+                  onChangeEmail={() => { setLoginSent(false); setLoginCode(''); setLoginError(''); }}
+                  onGoogle={signInWithGoogle}
                   heading="Sign in"
                   sub="Access your guides, trips, and messages."
                 />
@@ -446,7 +595,6 @@ export function DiscoverClient({ tenants }: Props) {
       >
         {([
           { id: 'explore',  label: 'Explore',  Icon: MagnifyingGlass },
-          { id: 'guides',   label: 'Nearby',   Icon: NavigationArrow },
           { id: 'trips',    label: 'Trips',    Icon: Heart },
           { id: 'messages', label: 'Messages', Icon: ChatCircle },
           { id: 'profile',  label: 'Profile',  Icon: UserIcon },
@@ -456,7 +604,7 @@ export function DiscoverClient({ tenants }: Props) {
           return (
             <button
               key={id}
-              onClick={() => (id === 'guides' ? openNearby() : setActiveTab(id))}
+              onClick={() => setActiveTab(id)}
               className={`relative flex flex-col items-center gap-0.5 flex-1 py-1.5 transition-colors ${
                 active ? 'text-stone-900' : 'text-stone-400'
               }`}
@@ -497,6 +645,10 @@ export function DiscoverClient({ tenants }: Props) {
           onSelectGuide={(t) => {
             setSearchOpen(false);
             openGuide(t);
+          }}
+          onNearby={() => {
+            setSearchOpen(false);
+            openNearby();
           }}
         />
       )}
@@ -556,23 +708,57 @@ function TripCard({ trip, tenants }: { trip: Trip; tenants: Tenant[] }) {
 }
 
 function LoginPrompt({
-  email, onEmail, sent, loading, error, onSubmit, heading, sub,
+  email, onEmail, code, onCode, sent, loading, verifying, error,
+  onSubmit, onVerify, onChangeEmail, onGoogle, heading, sub,
 }: {
   email: string;
   onEmail: (v: string) => void;
+  code: string;
+  onCode: (v: string) => void;
   sent: boolean;
   loading: boolean;
+  verifying: boolean;
   error: string;
   onSubmit: () => void;
+  onVerify: () => void;
+  onChangeEmail: () => void;
+  onGoogle: () => void;
   heading: string;
   sub: string;
 }) {
   if (sent) {
     return (
-      <div className="text-center py-10">
-        <p className="text-3xl mb-3">✉️</p>
-        <h2 className="font-serif text-lg font-semibold text-stone-900 mb-2">Check your email</h2>
-        <p className="text-stone-500 text-sm">We sent a magic link to {email}.</p>
+      <div className="py-4">
+        <div className="text-center mb-6">
+          <p className="text-3xl mb-3">✉️</p>
+          <h2 className="font-serif text-lg font-semibold text-stone-900 mb-2">Enter your code</h2>
+          <p className="text-stone-500 text-sm">We sent a 6-digit code to {email}.</p>
+        </div>
+        <div className="space-y-3">
+          <input
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            value={code}
+            onChange={(e) => onCode(e.target.value.replace(/\D/g, ''))}
+            placeholder="123456"
+            autoFocus
+            className="w-full px-4 py-3 rounded-xl border border-stone-300 text-center text-lg tracking-[0.5em] focus:outline-none focus:ring-2 focus:ring-stone-900 bg-white"
+            onKeyDown={(e) => e.key === 'Enter' && code.length === 6 && onVerify()}
+          />
+          {error && <p className="text-sm text-red-500">{error}</p>}
+          <button
+            onClick={onVerify}
+            disabled={verifying || code.length !== 6}
+            className="w-full py-3 rounded-full bg-stone-900 text-white font-medium text-sm disabled:opacity-50"
+          >
+            {verifying ? 'Verifying…' : 'Verify code'}
+          </button>
+          <button onClick={onChangeEmail} className="w-full text-center text-xs text-stone-400">
+            Use a different email
+          </button>
+        </div>
       </div>
     );
   }
@@ -583,6 +769,26 @@ function LoginPrompt({
         <h2 className="font-serif text-lg font-semibold text-stone-900 mb-1">{heading}</h2>
         <p className="text-stone-500 text-sm">{sub}</p>
       </div>
+
+      <button
+        onClick={onGoogle}
+        className="w-full flex items-center justify-center gap-3 py-3 rounded-full border border-stone-300 text-stone-800 font-medium text-sm mb-4 hover:bg-stone-50 transition-colors"
+      >
+        <svg className="w-4 h-4" viewBox="0 0 24 24">
+          <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+          <path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.615 24 12.255 24z"/>
+          <path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"/>
+          <path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.64 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+        </svg>
+        Continue with Google
+      </button>
+
+      <div className="flex items-center gap-3 mb-4">
+        <div className="flex-1 h-px bg-stone-200" />
+        <span className="text-xs text-stone-400">or</span>
+        <div className="flex-1 h-px bg-stone-200" />
+      </div>
+
       <div className="space-y-3">
         <input
           type="email"
@@ -598,7 +804,7 @@ function LoginPrompt({
           disabled={loading || !email}
           className="w-full py-3 rounded-full bg-stone-900 text-white font-medium text-sm disabled:opacity-50"
         >
-          {loading ? 'Sending…' : 'Send magic link'}
+          {loading ? 'Sending…' : 'Send code'}
         </button>
       </div>
     </div>

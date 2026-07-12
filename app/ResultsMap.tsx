@@ -1,60 +1,98 @@
 'use client';
 
-import { useRef, useState, useEffect, useCallback, useMemo } from 'react';
-import Map, { Source, Layer, Marker, MapRef, MapMouseEvent } from 'react-map-gl/mapbox';
+import { useRef, useState, useEffect, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
+import Map, { Source, Layer, Marker, MapRef } from 'react-map-gl/mapbox';
+import type { LngLatBounds } from 'mapbox-gl';
 import 'mapbox-gl/dist/mapbox-gl.css';
-import { motion, useMotionValue, animate, PanInfo } from 'framer-motion';
 import { Search, ArrowLeft } from 'lucide-react';
-import { GuideCard } from './GuideCard';
 import { GUIDE_TYPE_INFO, getTypeInfo } from './GuideDetail';
-import { TypeFilterBar } from './TypeFilterBar';
 import { sqDist, type Camera } from '@/lib/geo';
+import { currentLightPreset, pitchForZoom } from '@/lib/mapStyle';
+import { terminatorPolygon } from '@/lib/terminator';
 import type { Tenant } from '@/types/database';
 
-const NAV_HEIGHT = 56;
-const NAV_MB = 32;
-const NAV_H = NAV_HEIGHT + NAV_MB;
+const FLY_PADDING = { top: 90, bottom: 110, left: 40, right: 40 };
 
-type SheetState = 'peek' | 'half' | 'full';
+// Map pins are capped at 30 (points + clusters combined) at any zoom level,
+// however many guides are loaded — keeps rendering fast and the map legible
+// with 100+ guides. Recomputed from the current viewport on every pan/zoom/
+// search (all of which end in a `moveend`) and whenever the filter changes.
+const MAX_PINS = 30;
 
-function getSnapY(state: SheetState) {
-  const h = typeof window !== 'undefined' ? window.innerHeight : 700;
-  if (state === 'full') return h * 0.08;
-  if (state === 'half') return (h - NAV_H) * 0.5;
-  // Nav bar is hidden at peek — the count bar hugs the screen bottom
-  return h - 76;
-}
+type PinGroup =
+  | { key: string; kind: 'point'; tenant: Tenant }
+  | { key: string; kind: 'cluster'; lng: number; lat: number; tenants: Tenant[] };
 
-function tenantsToGeoJSON(ts: Tenant[]) {
-  return {
-    type: 'FeatureCollection' as const,
-    features: ts.map((t) => ({
-      type: 'Feature' as const,
-      geometry: { type: 'Point' as const, coordinates: [t.default_lng, t.default_lat] as [number, number] },
-      properties: { slug: t.slug, name: t.name },
-    })),
-  };
+function groupForBounds(tenants: Tenant[], bounds: LngLatBounds): PinGroup[] {
+  const inBounds = tenants.filter((t) => bounds.contains([t.default_lng, t.default_lat]));
+  if (inBounds.length <= MAX_PINS) {
+    return inBounds.map((t) => ({ key: t.slug, kind: 'point', tenant: t }));
+  }
+
+  // Grid-cluster down to at most MAX_PINS cells, sized to the current
+  // viewport's aspect ratio so cells are roughly square on screen.
+  const west = bounds.getWest();
+  const east = bounds.getEast();
+  const south = bounds.getSouth();
+  const north = bounds.getNorth();
+  const lngSpan = Math.max(east - west, 1e-6);
+  const latSpan = Math.max(north - south, 1e-6);
+  const aspect = lngSpan / latSpan;
+  const rows = Math.max(1, Math.round(Math.sqrt(MAX_PINS / aspect)));
+  const cols = Math.max(1, Math.floor(MAX_PINS / rows));
+  const cellLng = lngSpan / cols;
+  const cellLat = latSpan / rows;
+
+  const buckets: globalThis.Map<string, Tenant[]> = new globalThis.Map();
+  for (const t of inBounds) {
+    const col = Math.min(cols - 1, Math.floor((t.default_lng - west) / cellLng));
+    const row = Math.min(rows - 1, Math.floor((t.default_lat - south) / cellLat));
+    const key = `${col}_${row}`;
+    const cell = buckets.get(key);
+    if (cell) cell.push(t);
+    else buckets.set(key, [t]);
+  }
+
+  return [...buckets.entries()].map(([key, members]) => {
+    if (members.length === 1) return { key: members[0].slug, kind: 'point', tenant: members[0] };
+    const lng = members.reduce((sum, t) => sum + t.default_lng, 0) / members.length;
+    const lat = members.reduce((sum, t) => sum + t.default_lat, 0) / members.length;
+    return { key, kind: 'cluster', lng, lat, tenants: members };
+  });
 }
 
 type Props = {
   tenants: Tenant[];
+  /** Slugs the signed-in user owns — powers the "Saved" filter tab. */
+  myGuides: string[];
   activeType: string | null;
-  onTypeChange: (type: string | null) => void;
   initialCamera: Camera | null;
   searchLabel: string | null;
   onClearSearch: () => void;
   onOpenSearch: () => void;
-  onBackToCards: () => void;
   onOpenGuide: (tenant: Tenant) => void;
-  onSheetStateChange?: (state: 'peek' | 'half' | 'full') => void;
-  /** Bump `n` to command the sheet to a snap state (e.g. Nearby opens at half). */
-  sheetRequest?: { state: 'peek' | 'half' | 'full'; n: number };
+  /** The pin/card currently focused — shared with the list overlay. */
+  focusedSlug: string | null;
+  onFocusGuide: (tenant: Tenant) => void;
+  /** Opens the shared overlay panel showing guides in the current viewport. */
+  onOpenAreaList: () => void;
+  /** Reports the viewport-driven guide list up for the shared overlay panel. */
+  onAreaListChange: (guides: Tenant[], total: number) => void;
+  /** Shows the back-to-explore button next to the search bar — true once
+      the user has searched/navigated away from the default explore state. */
+  showBack: boolean;
+  onBack: () => void;
   /** The user's position — rendered as a blue dot (Nearby). */
   userLocation?: [number, number] | null;
 };
 
-// How many guides the sheet lists at a given zoom — fewer when zoomed out,
-// so a world view shows highlights rather than an endless list.
+export type ResultsMapHandle = {
+  flyToTenant: (t: Tenant) => void;
+  resetView: () => void;
+};
+
+// How many guides the area list surfaces at a given zoom — fewer when
+// zoomed out, so a world view shows highlights rather than an endless list.
 function visibleLimit(zoom: number) {
   if (zoom < 4) return 5;
   if (zoom < 8) return 10;
@@ -62,91 +100,59 @@ function visibleLimit(zoom: number) {
   return 50;
 }
 
-export function ResultsMap({
+export const ResultsMap = forwardRef<ResultsMapHandle, Props>(function ResultsMap({
   tenants,
+  myGuides,
   activeType,
-  onTypeChange,
   initialCamera,
   searchLabel,
   onClearSearch,
   onOpenSearch,
-  onBackToCards,
   onOpenGuide,
-  onSheetStateChange,
-  sheetRequest,
+  focusedSlug,
+  onFocusGuide,
+  onOpenAreaList,
+  onAreaListChange,
+  showBack,
+  onBack,
   userLocation,
-}: Props) {
+}, ref) {
   const mapRef = useRef<MapRef>(null);
-  const activeSlugRef = useRef<string | null>(null);
-  const [activeSlug, setActiveSlug] = useState<string | null>(null);
-  const [unclusteredSlugs, setUnclusteredSlugs] = useState<Set<string>>(new Set());
-  const [visible, setVisible] = useState<Tenant[]>([]);
   const [totalInArea, setTotalInArea] = useState(0);
+  const [pinGroups, setPinGroups] = useState<PinGroup[]>([]);
 
-  const filtered = useMemo(
-    () => (activeType ? tenants.filter((t) => t.guide_type === activeType) : tenants),
-    [tenants, activeType]
-  );
-  const geoJSON = useMemo(() => tenantsToGeoJSON(filtered), [filtered]);
-
-  // Bottom sheet
-  const [sheetState, setSheetState] = useState<SheetState>('peek');
-  const y = useMotionValue(0);
+  // Time-of-day lighting — Mapbox Standard has no "auto" preset, so we
+  // compute it from local time and refresh it periodically.
+  const [lightPreset, setLightPreset] = useState(currentLightPreset);
   useEffect(() => {
-    y.set(getSnapY('peek'));
-    onSheetStateChange?.('peek');
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    const id = setInterval(() => {
+      setLightPreset((prev) => {
+        const next = currentLightPreset();
+        return next === prev ? prev : next;
+      });
+    }, 15 * 60 * 1000);
+    return () => clearInterval(id);
+  }, []);
+  useEffect(() => {
+    mapRef.current?.getMap().setConfigProperty('basemap', 'lightPreset', lightPreset);
+  }, [lightPreset]);
+
+  // Day/night terminator — the actual sun-lit vs dark hemisphere, shown as
+  // a soft overlay so the map reflects real daylight everywhere at once
+  // (not just the viewer's own local time, which lightPreset uses).
+  const [nightArea, setNightArea] = useState(() => terminatorPolygon());
+  useEffect(() => {
+    const id = setInterval(() => setNightArea(terminatorPolygon()), 5 * 60 * 1000);
+    return () => clearInterval(id);
   }, []);
 
-  function snapTo(state: SheetState) {
-    setSheetState(state);
-    onSheetStateChange?.(state);
-    animate(y, getSnapY(state), { type: 'spring', stiffness: 350, damping: 35 });
-  }
+  const filtered = useMemo(() => {
+    if (activeType === 'saved') return tenants.filter((t) => myGuides.includes(t.slug));
+    return activeType ? tenants.filter((t) => t.guide_type === activeType) : tenants;
+  }, [tenants, activeType, myGuides]);
 
-  // External sheet commands (e.g. the Nearby tab opens at half)
-  useEffect(() => {
-    if (sheetRequest) snapTo(sheetRequest.state);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sheetRequest?.n]);
-
-  // Padding that centres a pin in the visible map area above the sheet
-  function flyPadding(state: SheetState) {
-    const h = window.innerHeight;
-    const s = state === 'full' ? 'half' : state;
-    return { top: 90, bottom: Math.round(h - getSnapY(s)), left: 40, right: 40 };
-  }
-
-  function onDragEnd(_: unknown, info: PanInfo) {
-    const current = y.get();
-    const h = window.innerHeight;
-    const velocity = info.velocity.y;
-    let target: SheetState = 'peek';
-    if (velocity < -300) target = current < h * 0.35 ? 'full' : 'half';
-    else if (velocity > 300) target = current > h * 0.65 ? 'peek' : 'half';
-    else {
-      let minDist = Infinity;
-      for (const state of ['full', 'half', 'peek'] as SheetState[]) {
-        const dist = Math.abs(current - getSnapY(state));
-        if (dist < minDist) { minDist = dist; target = state; }
-      }
-    }
-    snapTo(target);
-
-    // Re-centre the active guide for the new sheet height — dragging the
-    // sheet shut gives the pin the full map, opening it keeps it visible
-    const activeTenant = filtered.find((t) => t.slug === activeSlugRef.current);
-    if (activeTenant && mapRef.current) {
-      mapRef.current.flyTo({
-        center: [activeTenant.default_lng, activeTenant.default_lat],
-        zoom: Math.max(mapRef.current.getZoom(), 11),
-        duration: 450,
-        padding: flyPadding(target),
-      });
-    }
-  }
-
-  // Viewport-driven list — recompute guides in bounds after every move
+  // Viewport-driven — recomputes both the area list (for the shared overlay
+  // panel) and the capped map pins after every pan/zoom/search settles.
   const updateVisible = useCallback(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -158,23 +164,10 @@ export function ResultsMap({
       .sort((a, x) => sqDist(a.default_lng, a.default_lat, c.lng, c.lat) - sqDist(x.default_lng, x.default_lat, c.lng, c.lat));
     setTotalInArea(inBounds.length);
     const limited = inBounds.slice(0, visibleLimit(map.getZoom()));
-    setVisible((prev) => {
-      if (prev.length === limited.length && prev.every((p, i) => p.slug === limited[i].slug)) return prev;
-      return limited;
-    });
+    onAreaListChange(limited, inBounds.length);
+    setPinGroups(groupForBounds(filtered, b));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filtered]);
-
-  const updateUnclustered = useCallback(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    const features = map.querySourceFeatures('tenants-source', {
-      filter: ['!', ['has', 'point_count']],
-    });
-    const slugs = new Set(features.map((f) => f.properties?.slug as string).filter(Boolean));
-    setUnclusteredSlugs((prev) =>
-      prev.size === slugs.size && [...slugs].every((s) => prev.has(s)) ? prev : slugs
-    );
-  }, []);
 
   // Re-run visibility when the type filter changes
   useEffect(() => { updateVisible(); }, [updateVisible]);
@@ -185,7 +178,7 @@ export function ResultsMap({
     if (!camera) {
       if (filtered.length === 0) return;
       if (filtered.length === 1) {
-        map.flyTo({ center: [filtered[0].default_lng, filtered[0].default_lat], zoom: 10, duration: 0 });
+        map.flyTo({ center: [filtered[0].default_lng, filtered[0].default_lat], zoom: 10, pitch: pitchForZoom(10), duration: 0 });
       } else {
         const lngs = filtered.map((t) => t.default_lng);
         const lats = filtered.map((t) => t.default_lat);
@@ -199,7 +192,7 @@ export function ResultsMap({
     if ('bounds' in camera) {
       map.fitBounds(camera.bounds, { padding: 80, maxZoom: 13, duration: 0 });
     } else {
-      map.flyTo({ center: camera.center, zoom: camera.zoom, duration: 0 });
+      map.flyTo({ center: camera.center, zoom: camera.zoom, pitch: pitchForZoom(camera.zoom), duration: 0 });
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filtered]);
@@ -207,71 +200,73 @@ export function ResultsMap({
   // Apply camera when a new search/destination arrives while mounted
   const lastCamera = useRef<Camera | null>(null);
   useEffect(() => {
-    if (initialCamera && initialCamera !== lastCamera.current) {
+    if (initialCamera !== lastCamera.current) {
       lastCamera.current = initialCamera;
       const map = mapRef.current;
       if (!map) return; // handled by onLoad
-      if ('bounds' in initialCamera) {
-        map.fitBounds(initialCamera.bounds, { padding: 80, maxZoom: 13, duration: 600 });
-      } else {
-        map.flyTo({ center: initialCamera.center, zoom: initialCamera.zoom, duration: 600 });
-      }
+      applyCamera(initialCamera);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialCamera]);
 
-  // Cluster click — expand
-  const handleMapClick = useCallback((e: MapMouseEvent) => {
-    const feature = e.features?.[0];
-    if (!feature?.properties?.cluster) return;
-    const clusterId = feature.properties.cluster_id as number;
-    const source = mapRef.current?.getSource('tenants-source') as unknown as {
-      getClusterExpansionZoom: (id: number, cb: (err: Error | null, zoom: number) => void) => void;
-    };
-    if (!source) return;
-    source.getClusterExpansionZoom(clusterId, (err, zoom) => {
-      if (err || !mapRef.current) return;
-      const coords = (feature.geometry as GeoJSON.Point).coordinates as [number, number];
-      mapRef.current.flyTo({ center: coords, zoom });
-    });
-  }, []);
-
-  // Two-tap pins: first highlights + centres above the sheet, second opens
-  const handlePinClick = useCallback((t: Tenant) => {
-    if (activeSlugRef.current === t.slug) {
-      onOpenGuide(t);
+  // Cluster tap — zoom to fit its members (or focus directly if just one)
+  const handleClusterClick = useCallback((members: Tenant[]) => {
+    if (members.length === 1) {
+      onFocusGuide(members[0]);
       return;
     }
-    activeSlugRef.current = t.slug;
-    setActiveSlug(t.slug);
-    mapRef.current?.flyTo({
-      center: [t.default_lng, t.default_lat],
-      zoom: Math.max(mapRef.current.getZoom(), 11),
-      duration: 500,
-      padding: flyPadding(sheetState),
-    });
+    const map = mapRef.current;
+    if (!map) return;
+    const lngs = members.map((t) => t.default_lng);
+    const lats = members.map((t) => t.default_lat);
+    map.fitBounds(
+      [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]],
+      { padding: FLY_PADDING, maxZoom: Math.min(map.getZoom() + 3, 16), duration: 500 }
+    );
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onOpenGuide, sheetState]);
+  }, [onFocusGuide]);
+
+  useImperativeHandle(ref, () => ({
+    flyToTenant(t: Tenant) {
+      const map = mapRef.current;
+      if (!map) return;
+      const targetZoom = Math.max(map.getZoom(), 11);
+      map.flyTo({
+        center: [t.default_lng, t.default_lat],
+        zoom: targetZoom,
+        pitch: pitchForZoom(targetZoom),
+        duration: 500,
+        padding: FLY_PADDING,
+      });
+    },
+    resetView() {
+      applyCamera(null);
+    },
+  }), [applyCamera]);
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-stone-100">
-      {/* Header — back + search pill */}
-      <div className="absolute top-4 left-4 right-4 z-10 flex gap-2">
-        <button
-          onClick={onBackToCards}
-          className="w-11 h-11 rounded-full bg-white/95 backdrop-blur shadow-lg flex items-center justify-center shrink-0"
-          aria-label="Back to cards"
-        >
-          <ArrowLeft className="w-4 h-4 text-stone-900" />
-        </button>
+      {/* Header — search pill (the map/list toggle and type filter are fixed
+          above this, in the shared overlay panel rendered by DiscoverClient) */}
+      <div className="absolute top-4 left-4 right-4 z-10 flex gap-2 pr-[60px]">
+        {showBack && (
+          <button
+            onClick={onBack}
+            aria-label="Back to explore"
+            className="w-11 h-11 rounded-full bg-white/95 backdrop-blur shadow-lg border border-white/50 flex items-center justify-center shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4 text-stone-700" />
+          </button>
+        )}
         <button
           onClick={onOpenSearch}
-          className="flex-1 flex items-center gap-2 bg-white/95 backdrop-blur rounded-full px-4 py-3 shadow-lg border border-white/50 text-left"
+          className="flex-1 flex items-center gap-2 bg-white/95 backdrop-blur rounded-full px-4 py-3 shadow-lg border border-white/50 text-left min-w-0"
         >
           <Search className="w-4 h-4 text-stone-400 shrink-0" />
           {(() => {
-            const typeLabel = activeType
+            const typeLabel = activeType && activeType !== 'saved'
               ? GUIDE_TYPE_INFO[activeType as keyof typeof GUIDE_TYPE_INFO]?.label.replace(' Guide', '')
-              : null;
+              : activeType === 'saved' ? 'Saved' : null;
             const label =
               typeLabel && searchLabel
                 ? `${typeLabel} in ${searchLabel}`
@@ -287,67 +282,59 @@ export function ResultsMap({
         </button>
       </div>
 
-      {/* Type filter — above the map, under the search bar */}
-      <div className="absolute top-[4.75rem] left-0 right-0 z-10 px-4">
-        <TypeFilterBar active={activeType} onChange={onTypeChange} />
-      </div>
-
       {/* Map */}
       <Map
         ref={mapRef}
         mapboxAccessToken={process.env.NEXT_PUBLIC_MAPBOX_TOKEN}
-        mapStyle="mapbox://styles/mapbox/streets-v12"
+        mapStyle="mapbox://styles/mapbox/standard"
+        config={{
+          basemap: {
+            theme: 'default',
+            lightPreset,
+            show3dObjects: true,
+          },
+        }}
+        terrain={{ source: 'mapbox-dem', exaggeration: 1.4 }}
         initialViewState={{ longitude: 0, latitude: 20, zoom: 2 }}
         style={{ width: '100%', height: '100%' }}
-        interactiveLayerIds={['clusters']}
-        onClick={handleMapClick}
         onMoveStart={(e) => {
           // Only user-initiated pans/zooms clear state — programmatic flyTo
           // (search, camera) carries no originalEvent. Not in the public type.
           if (!(e as { originalEvent?: Event }).originalEvent) return;
-          activeSlugRef.current = null;
-          setActiveSlug(null);
-          snapTo('peek');
           onClearSearch();
         }}
         onMoveEnd={updateVisible}
-        onIdle={updateUnclustered}
+        onZoom={(e) => {
+          // Only user-driven zoom (wheel/pinch) auto-tilts live — programmatic
+          // flyTo/fitBounds set their own target pitch (see calls below).
+          // Calling setPitch mid-flyTo would otherwise cancel the animation.
+          if (!(e as { originalEvent?: Event }).originalEvent) return;
+          const map = mapRef.current;
+          if (!map) return;
+          map.setPitch(pitchForZoom(map.getZoom()));
+        }}
         onLoad={() => {
           applyCamera(initialCamera);
           lastCamera.current = initialCamera;
-          updateUnclustered();
+          mapRef.current?.setPitch(pitchForZoom(mapRef.current.getZoom()));
           updateVisible();
         }}
       >
         <Source
-          id="tenants-source"
-          type="geojson"
-          data={geoJSON}
-          cluster={true}
-          clusterMaxZoom={10}
-          clusterRadius={50}
-        >
+          id="mapbox-dem"
+          type="raster-dem"
+          url="mapbox://mapbox.terrain-rgb"
+          tileSize={512}
+          maxzoom={14}
+        />
+
+        {/* Day/night terminator — real sun-lit vs dark hemisphere */}
+        <Source id="night-area" type="geojson" data={nightArea}>
           <Layer
-            id="clusters"
-            type="circle"
-            filter={['has', 'point_count']}
-            paint={{
-              'circle-color': '#1c1917',
-              'circle-radius': ['step', ['get', 'point_count'], 22, 5, 28, 10, 34],
-              'circle-stroke-width': 2,
-              'circle-stroke-color': '#ffffff',
-            }}
-          />
-          <Layer
-            id="cluster-count"
-            type="symbol"
-            filter={['has', 'point_count']}
-            layout={{
-              'text-field': '{point_count_abbreviated}',
-              'text-font': ['DIN Offc Pro Medium', 'Arial Unicode MS Bold'],
-              'text-size': 13,
-            }}
-            paint={{ 'text-color': '#ffffff' }}
+            id="night-area-fill"
+            type="fill"
+            slot="middle"
+            paint={{ 'fill-color': '#0a1128', 'fill-opacity': 0.35 }}
           />
         </Source>
 
@@ -361,14 +348,35 @@ export function ResultsMap({
           </Marker>
         )}
 
-        {/* Guide pins */}
-        {filtered.map((t) => {
-          if (!unclusteredSlugs.has(t.slug)) return null;
-          const isActive = activeSlug === t.slug;
+        {/* Guide pins — capped at MAX_PINS (points + clusters) per viewport */}
+        {pinGroups.map((g) => {
+          if (g.kind === 'cluster') {
+            return (
+              <Marker
+                key={g.key}
+                longitude={g.lng}
+                latitude={g.lat}
+                anchor="center"
+                onClick={(e) => e.originalEvent.stopPropagation()}
+              >
+                <button
+                  aria-label={`${g.tenants.length} guides`}
+                  onClick={() => handleClusterClick(g.tenants)}
+                  className={`flex items-center justify-center rounded-full bg-stone-900 text-white border-2 border-white shadow-md text-xs font-bold hover:scale-105 transition-transform ${
+                    g.tenants.length >= 10 ? 'w-11 h-11' : 'w-9 h-9'
+                  }`}
+                >
+                  {g.tenants.length}
+                </button>
+              </Marker>
+            );
+          }
+          const t = g.tenant;
+          const isActive = focusedSlug === t.slug;
           const PinIcon = getTypeInfo(t.guide_type).icon;
           return (
             <Marker
-              key={t.slug}
+              key={g.key}
               longitude={t.default_lng}
               latitude={t.default_lat}
               anchor="bottom"
@@ -376,96 +384,30 @@ export function ResultsMap({
             >
               <button
                 aria-label={t.name}
-                onClick={() => handlePinClick(t)}
-                className={`flex items-center gap-1.5 border-2 border-white transition-all duration-200 shadow-md rounded-full px-2.5 py-1 text-xs font-medium ${
-                  isActive ? 'bg-amber-700 text-white scale-110' : 'bg-stone-900 text-white hover:scale-105'
+                onClick={() => onFocusGuide(t)}
+                className={`flex items-center border-2 border-white transition-all duration-200 shadow-md rounded-full ${
+                  isActive
+                    ? 'bg-amber-700 text-white scale-110 gap-1.5 px-2.5 py-1 text-xs font-medium'
+                    : 'bg-stone-900 text-white hover:scale-105 w-7 h-7 justify-center'
                 }`}
               >
                 <PinIcon weight="bold" size={12} />
-                <span className={`truncate ${isActive ? 'max-w-[10rem]' : 'max-w-[7.5rem]'}`}>{t.name}</span>
+                {isActive && <span className="max-w-[10rem] truncate">{t.name}</span>}
               </button>
             </Marker>
           );
         })}
       </Map>
 
-      {/* Bottom sheet — viewport-driven list */}
-      <motion.div
-        className="absolute left-0 right-0 bottom-0 z-20 flex flex-col bg-white rounded-t-3xl shadow-2xl"
-        style={{ top: y }}
+      {/* Guides-in-area pill — tap to open the shared overlay panel. Sized
+          to match the type filter chips, sitting just above the panel's own
+          peek strip (88px tall in DiscoverClient) so the two don't overlap. */}
+      <button
+        onClick={onOpenAreaList}
+        className="absolute left-1/2 -translate-x-1/2 bottom-[100px] z-10 inline-flex items-center px-3.5 py-2 rounded-full text-xs font-medium bg-black/40 backdrop-blur-sm text-white shadow-lg whitespace-nowrap"
       >
-        <motion.div
-          className="pt-3 pb-1 flex flex-col items-center cursor-grab active:cursor-grabbing touch-none"
-          drag="y"
-          dragConstraints={{ top: 0, bottom: 0 }}
-          onDrag={(_, info) => {
-            const next = y.get() + info.delta.y;
-            if (next >= 0) y.set(next);
-          }}
-          onDragEnd={onDragEnd}
-          dragElastic={0}
-        >
-          <div className="w-10 h-1 rounded-full bg-stone-300" />
-        </motion.div>
-
-        {/* Count header — always visible (the peek content) */}
-        <button
-          className="px-5 pb-3 text-center"
-          onClick={() => snapTo(sheetState === 'peek' ? 'half' : 'peek')}
-        >
-          <span className="text-sm font-medium text-stone-900">
-            {totalInArea > visible.length
-              ? `Top ${visible.length} of ${totalInArea} guides in this area`
-              : `${totalInArea} guide${totalInArea !== 1 ? 's' : ''} in this area`}
-          </span>
-        </button>
-
-        {sheetState !== 'peek' && (
-          <div className="flex-1 overflow-y-auto overscroll-contain px-3" style={{ paddingBottom: NAV_H + 24 }}>
-            {visible.length === 0 ? (
-              <div className="text-center py-10 px-4">
-                <p className="text-sm text-stone-500 mb-3">No guides in this area yet.</p>
-                {filtered.length > 0 && (
-                  <button
-                    onClick={() => applyCamera(null)}
-                    className="text-sm font-medium text-stone-900 underline underline-offset-4"
-                  >
-                    Show all {filtered.length} guides
-                  </button>
-                )}
-              </div>
-            ) : (
-              <ul className="space-y-1">
-                {visible.map((t) => (
-                  <li key={t.slug}>
-                    <GuideCard
-                      tenant={t}
-                      active={activeSlug === t.slug}
-                      onClick={() => {
-                        // Second tap opens; first tap centres the pin in the
-                        // map area above the sheet — same as venue cards
-                        if (activeSlugRef.current === t.slug) {
-                          onOpenGuide(t);
-                          return;
-                        }
-                        activeSlugRef.current = t.slug;
-                        setActiveSlug(t.slug);
-                        if (sheetState === 'full') snapTo('half');
-                        mapRef.current?.flyTo({
-                          center: [t.default_lng, t.default_lat],
-                          zoom: Math.max(mapRef.current.getZoom(), 11),
-                          duration: 500,
-                          padding: flyPadding(sheetState),
-                        });
-                      }}
-                    />
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-      </motion.div>
+        {totalInArea} guide{totalInArea !== 1 ? 's' : ''} in this area
+      </button>
     </div>
   );
-}
+});

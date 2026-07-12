@@ -9,6 +9,8 @@
   --color-foreground: var(--foreground);
   --font-sans: var(--font-inter);
   --font-serif: var(--font-fraunces);
+  /* Yonda wordmark only — use the `font-logo` utility, not `font-serif` */
+  --font-logo: var(--font-goblin);
   --font-mono: var(--font-geist-mono);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);

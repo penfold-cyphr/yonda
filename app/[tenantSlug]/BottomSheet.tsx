@@ -2,7 +2,6 @@
 
 import { useRef, useEffect, useState } from 'react';
 import { motion, useMotionValue, useTransform, animate, PanInfo } from 'framer-motion';
-import Link from 'next/link';
 import Image from 'next/image';
 import { MapPin, Lock } from 'lucide-react';
 import { FilterChips } from './FilterChips';
@@ -150,6 +149,7 @@ export function BottomSheet({
 
   const scrim = useTransform(y, [getSnapY('full'), getSnapY('half')], [0.3, 0]);
 
+  const isRoute = tenant.guide_type === 'route';
   const allList = locations;
 
   return (
@@ -180,29 +180,33 @@ export function BottomSheet({
           <div className="w-10 h-1 rounded-full bg-stone-300" />
         </motion.div>
 
-        {/* Filter chips + search actions */}
-        <div className="px-4 pb-3 shrink-0">
-          <FilterChips
-            types={locationTypes}
-            active={activeType}
-            onSelect={onTypeFilter}
-          />
-        </div>
+        {/* Filter chips — hidden for route guides, which are a fixed
+            sequence of stops rather than a browsable-by-category list */}
+        {!isRoute && (
+          <div className="px-4 pb-3 shrink-0">
+            <FilterChips
+              types={locationTypes}
+              active={activeType}
+              onSelect={onTypeFilter}
+            />
+          </div>
+        )}
 
         {/* Scrollable content — hidden at peek so only chips show */}
         {sheetState !== 'peek' && (
           <div ref={listRef} className="flex-1 overflow-y-auto overscroll-contain">
-            <div className="px-4 pb-32">
+            <div className="px-4 pb-8">
               {allList.length === 0 ? (
                 <p className="text-center text-stone-400 py-12 text-sm">No locations found.</p>
               ) : (
                 <ul className="space-y-1">
-                  {allList.map((loc) => (
+                  {allList.map((loc, i) => (
                     <ListCard
                       key={loc.id}
                       loc={loc}
                       active={activeLocationId === loc.id}
                       locked={isLocked?.(loc.id) ?? false}
+                      sequenceNumber={isRoute ? i + 1 : undefined}
                       onFocus={onCardFocus}
                       onOpen={(id) => { snapTo('half'); onLocationOpen(id); }}
                       onLockedTap={onLockedTap}
@@ -211,18 +215,6 @@ export function BottomSheet({
                 </ul>
               )}
             </div>
-          </div>
-        )}
-
-        {/* Plan CTA — hidden at peek so filter chips aren't covered */}
-        {sheetState !== 'peek' && (
-          <div className="absolute bottom-0 left-0 right-0 px-4 pb-8 pt-4 bg-gradient-to-t from-white via-white/95 to-transparent pointer-events-none">
-            <Link
-              href={`/${tenant.slug}/plan`}
-              className="flex items-center justify-center gap-2 w-full py-3.5 rounded-full bg-stone-900 text-white font-medium text-sm pointer-events-auto"
-            >
-              Plan my day with AI
-            </Link>
           </div>
         )}
       </motion.div>
@@ -234,6 +226,7 @@ function ListCard({
   loc,
   active,
   locked,
+  sequenceNumber,
   onFocus,
   onOpen,
   onLockedTap,
@@ -241,6 +234,7 @@ function ListCard({
   loc: LocationWithImages;
   active: boolean;
   locked: boolean;
+  sequenceNumber?: number;
   onFocus: (id: string) => void;
   onOpen: (id: string) => void;
   onLockedTap?: () => void;
@@ -256,6 +250,11 @@ function ListCard({
           onClick={onLockedTap}
           className="w-full flex gap-3 p-3 -mx-1 rounded-xl transition-colors text-left hover:bg-stone-50"
         >
+          {sequenceNumber !== undefined && (
+            <div className="flex items-center justify-center w-6 h-6 rounded-full bg-stone-400 text-white text-xs font-semibold shrink-0 self-center tabular-nums">
+              {sequenceNumber}
+            </div>
+          )}
           <div className="relative w-16 h-16 shrink-0 rounded-lg overflow-hidden bg-gradient-to-br from-stone-100 to-stone-200">
             {img && (
               <Image src={img.url} alt="" fill sizes="64px" className="object-cover blur-md grayscale opacity-60" />
@@ -288,6 +287,11 @@ function ListCard({
           active ? 'bg-stone-100' : 'hover:bg-stone-50'
         }`}
       >
+        {sequenceNumber !== undefined && (
+          <div className="flex items-center justify-center w-6 h-6 rounded-full bg-stone-900 text-white text-xs font-semibold shrink-0 self-center tabular-nums">
+            {sequenceNumber}
+          </div>
+        )}
         <div className="relative w-16 h-16 shrink-0 rounded-lg overflow-hidden bg-gradient-to-br from-stone-100 to-stone-200">
           {img && (
             <Image src={img.url} alt={img.alt || loc.name} fill sizes="64px" className="object-cover" />

@@ -178,8 +178,8 @@ export default async function LocationPage({
           )}
         </div>
 
-        {/* Opening hours */}
-        {openingHours && (
+        {/* Opening hours — only shown when an admin has flagged them as relevant */}
+        {location.show_hours && openingHours && (
           <div className="mb-6">
             <h2 className="font-semibold text-stone-900 mb-2 flex items-center gap-2">
               <Clock className="w-4 h-4 text-stone-400" />

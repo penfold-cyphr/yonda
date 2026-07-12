@@ -32,7 +32,7 @@ export default async function AdminLayout({
       <aside className="hidden md:flex md:flex-col md:w-56 md:shrink-0 bg-white border-r border-stone-200">
         <div className="px-5 pt-6 pb-4 border-b border-stone-100">
           <p className="text-xs font-semibold text-amber-700 uppercase tracking-widest">Admin</p>
-          <p className="font-serif text-lg font-semibold text-stone-900 mt-0.5">Yonda</p>
+          <p className="font-logo text-lg text-stone-900 mt-0.5">Yonda</p>
         </div>
         <nav className="flex-1 px-3 py-4 space-y-1">
           <Link

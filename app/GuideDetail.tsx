@@ -3,7 +3,7 @@
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { Star } from 'lucide-react';
-import { Buildings, Path, Crosshair, Camera, SealCheck } from '@phosphor-icons/react';
+import { MapPin, Path, Trophy, SealCheck } from '@phosphor-icons/react';
 import type { Icon } from '@phosphor-icons/react';
 import { getMockReviews, avgRating, formatPrice } from '@/lib/reviews';
 import { SPLIT, computeSplit } from '@/lib/split';
@@ -11,9 +11,13 @@ import type { Tenant, CommunityProject } from '@/types/database';
 
 // ---------------------------------------------------------------------------
 // Guide type config
+//
+// Finalized 3-type taxonomy — see docs/DATA_ARCHITECTURE.md §2 for the full
+// rationale, the old 4-type → 3-type mapping, and why `geo`'s enum value
+// stays as-is while its label becomes "Activity Guide".
 // ---------------------------------------------------------------------------
 
-type GuideType = 'venue' | 'route' | 'geo' | 'visual';
+type GuideType = 'location' | 'route' | 'geo';
 
 export const GUIDE_TYPE_INFO: Record<GuideType, {
   label: string;
@@ -21,34 +25,28 @@ export const GUIDE_TYPE_INFO: Record<GuideType, {
   icon: Icon;
   features: string[];
 }> = {
-  venue: {
-    label: 'Venue Guide',
-    tagline: 'A curated collection of places',
-    icon: Buildings,
+  location: {
+    label: 'Location Guide',
+    tagline: 'A curated collection of map-pinned recommendations',
+    icon: MapPin,
     features: ['Curated spots', 'Insider tips', 'Offline maps'],
   },
   route: {
     label: 'Route Guide',
-    tagline: 'Walk a pre-set route, stop by stop',
+    tagline: 'A linear trail, unlocking stop by stop',
     icon: Path,
-    features: ['Ordered stops', 'Turn-by-turn', 'Time estimates'],
+    features: ['Ordered stops', 'Proximity unlock', 'Audio & video'],
   },
   geo: {
-    label: 'Geo Guide',
-    tagline: 'Content unlocks as you explore',
-    icon: Crosshair,
-    features: ['Proximity unlock', 'Live map', 'Hidden spots'],
-  },
-  visual: {
-    label: 'Visual Guide',
-    tagline: 'Scan QR codes & landmarks to reveal content',
-    icon: Camera,
-    features: ['QR scanning', 'AR overlays', 'Image recognition'],
+    label: 'Activity Guide',
+    tagline: 'Challenges and trivia with unlockable rewards',
+    icon: Trophy,
+    features: ['Challenges', 'Trivia', 'Unlockable rewards'],
   },
 };
 
 export function getTypeInfo(type: GuideType | null | undefined) {
-  return type ? GUIDE_TYPE_INFO[type] : GUIDE_TYPE_INFO.venue;
+  return type ? GUIDE_TYPE_INFO[type] : GUIDE_TYPE_INFO.location;
 }
 
 // ---------------------------------------------------------------------------

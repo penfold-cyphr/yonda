@@ -14,14 +14,14 @@ import type { Tenant, CommunityProject } from '@/types/database';
 type Props = {
   tenant: Tenant;
   project: CommunityProject | null;
-  userId: string | null;
+  // Guaranteed present — the checkout page redirects to /auth/login otherwise.
+  userId: string;
   userEmail: string | null;
 };
 
 export function CheckoutClient({ tenant, project, userId, userEmail }: Props) {
   const router = useRouter();
   const [roundUp, setRoundUp] = useState(false);
-  const [email, setEmail] = useState(userEmail ?? '');
   const [paying, setPaying] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
@@ -44,8 +44,7 @@ export function CheckoutClient({ tenant, project, userId, userEmail }: Props) {
         body: JSON.stringify({
           tenantId: tenant.id,
           roundup: roundUp,
-          email: email || undefined,
-          userId: userId ?? undefined,
+          userId,
         }),
       });
       if (!res.ok) {
@@ -190,21 +189,10 @@ export function CheckoutClient({ tenant, project, userId, userEmail }: Props) {
         </label>
       )}
 
-      {/* Email — becomes the account on first payment */}
-      {!userId && (
-        <div className="mb-4">
-          <label className="text-sm font-medium text-stone-700 block mb-2">Email for your receipt</label>
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@example.com"
-            className="w-full px-4 py-3 rounded-xl border border-stone-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-stone-900"
-          />
-          <p className="text-xs text-stone-400 mt-1.5">
-            We&apos;ll send your receipt and a sign-in link — no password needed.
-          </p>
-        </div>
+      {userEmail && (
+        <p className="text-xs text-stone-400 mb-4">
+          Signed in as <span className="text-stone-600 font-medium">{userEmail}</span> — your receipt goes here.
+        </p>
       )}
 
       {error && <p className="text-sm text-red-600 bg-red-50 rounded-xl px-4 py-3 mb-4">{error}</p>}

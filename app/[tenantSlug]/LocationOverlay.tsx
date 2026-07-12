@@ -4,14 +4,15 @@ import { useEffect, useRef, useState } from 'react';
 import { motion, useMotionValue, animate, PanInfo } from 'framer-motion';
 import Image from 'next/image';
 import Link from 'next/link';
-import { X, Globe, Phone, Clock, MapPin, Headphones, Play, Pause } from 'lucide-react';
+import { X, Globe, Phone, Clock, MapPin, Headphones, Play, Pause, Lock, Check } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { MiniMap } from './location/[id]/MiniMap';
-import type { LocationWithImages, Review } from '@/types/database';
+import { getUnlockedLocations, unlockLocation, distanceMeters, UNLOCK_RADIUS_METERS } from '@/lib/unlocks';
+import type { LocationWithImages, Review, Tenant } from '@/types/database';
 
 type Props = {
   location: LocationWithImages | null;
-  tenantSlug: string;
+  tenant: Tenant;
   onClose: () => void;
 };
 
@@ -26,11 +27,43 @@ const DAY_LABELS: Record<string, string> = {
   thursday: 'Thu', friday: 'Fri', saturday: 'Sat', sunday: 'Sun',
 };
 
-export function LocationOverlay({ location, tenantSlug, onClose }: Props) {
+export function LocationOverlay({ location, tenant, onClose }: Props) {
   const y = useMotionValue(typeof window !== 'undefined' ? window.innerHeight : 800);
   const [display, setDisplay] = useState(false);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [imgIndex, setImgIndex] = useState(0);
+
+  const isRoute = tenant.guide_type === 'route';
+
+  // Proximity-unlock — only relevant for route guides
+  const [unlocked, setUnlocked] = useState(false);
+  const [distance, setDistance] = useState<number | null>(null);
+  const [geoDenied, setGeoDenied] = useState(false);
+
+  useEffect(() => {
+    if (!location) return;
+    setUnlocked(getUnlockedLocations(tenant.slug).includes(location.id));
+    setDistance(null);
+    setGeoDenied(false);
+  }, [location?.id, tenant.slug]);
+
+  useEffect(() => {
+    if (!isRoute || !location || unlocked || !navigator.geolocation) return;
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        setDistance(distanceMeters(pos.coords.latitude, pos.coords.longitude, location.lat, location.lng));
+      },
+      () => setGeoDenied(true),
+      { enableHighAccuracy: true, maximumAge: 5000 }
+    );
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [isRoute, location, unlocked]);
+
+  function doUnlock() {
+    if (!location) return;
+    unlockLocation(tenant.slug, location.id);
+    setUnlocked(true);
+  }
 
   // Carousel
   const carouselX = useMotionValue(0);
@@ -270,8 +303,8 @@ export function LocationOverlay({ location, tenantSlug, onClose }: Props) {
               <MiniMap lat={location.lat} lng={location.lng} name={location.name} />
             </div>
 
-            {/* Opening hours */}
-            {openingHours && (
+            {/* Opening hours — only shown when an admin has flagged them as relevant */}
+            {location.show_hours && openingHours && (
               <div className="mb-6">
                 <h2 className="font-semibold text-stone-900 mb-2 flex items-center gap-2">
                   <Clock className="w-4 h-4 text-stone-400" />
@@ -322,14 +355,41 @@ export function LocationOverlay({ location, tenantSlug, onClose }: Props) {
 
       {/* Sticky CTA */}
       <div className="absolute bottom-0 left-0 right-0 px-5 pb-8 pt-4 bg-gradient-to-t from-stone-50 via-stone-50/95 to-transparent pointer-events-none">
-        {location && (
+        {location && (isRoute ? (
+          unlocked ? (
+            <div className="flex items-center justify-center gap-2 w-full py-3.5 rounded-full bg-emerald-50 text-emerald-700 font-medium text-sm pointer-events-auto">
+              <Check className="w-4 h-4" />
+              Unlocked
+            </div>
+          ) : (
+            <button
+              onClick={doUnlock}
+              disabled={distance === null || distance > UNLOCK_RADIUS_METERS}
+              className="flex flex-col items-center justify-center gap-0.5 w-full py-3 rounded-full bg-stone-900 text-white font-medium text-sm pointer-events-auto disabled:bg-stone-200 disabled:text-stone-400"
+            >
+              <span className="flex items-center gap-2">
+                {(distance === null || distance > UNLOCK_RADIUS_METERS) && <Lock className="w-3.5 h-3.5" />}
+                Unlock this stop
+              </span>
+              <span className="text-[11px] font-normal opacity-70">
+                {geoDenied
+                  ? 'Enable location to unlock'
+                  : distance === null
+                    ? 'Finding your location…'
+                    : distance > UNLOCK_RADIUS_METERS
+                      ? `Get within ${UNLOCK_RADIUS_METERS}m — ${Math.round(distance)}m away`
+                      : 'You\'re close enough — tap to unlock'}
+              </span>
+            </button>
+          )
+        ) : (
           <Link
-            href={`/${tenantSlug}/plan?prompt=${encodeURIComponent(`I want to visit ${location.name}`)}`}
+            href={`/${tenant.slug}/plan?prompt=${encodeURIComponent(`I want to visit ${location.name}`)}`}
             className="flex items-center justify-center w-full py-3.5 rounded-full bg-stone-900 text-white font-medium text-sm pointer-events-auto"
           >
             Build a day around this
           </Link>
-        )}
+        ))}
       </div>
     </motion.div>
   );

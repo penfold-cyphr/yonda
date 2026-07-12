@@ -4,11 +4,12 @@ import type { Tenant } from '@/types/database';
 
 type TenantWithCount = Tenant & { locationCount: number };
 
+// geo's label is "Activity" — see docs/DATA_ARCHITECTURE.md §2.1 for why the
+// enum value wasn't renamed to match.
 const guideTypeBadgeClass: Record<string, string> = {
-  venue: 'bg-amber-100 text-amber-800',
+  location: 'bg-amber-100 text-amber-800',
   route: 'bg-blue-100 text-blue-800',
   geo: 'bg-emerald-100 text-emerald-800',
-  visual: 'bg-purple-100 text-purple-800',
 };
 
 export default async function LocalDashboardPage() {

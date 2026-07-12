@@ -23,7 +23,7 @@ const STEPS: { video: string; image: string; alt: string; title: string; body: s
     image: 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=1200&q=80',
     alt: 'A palm tree silhouetted against a sunset over the sea',
     title: 'Plan days with AI',
-    body: 'Tell your guide the kind of day you want and it plans the route for you, stop by stop.',
+    body: "Tell Yonda the kind of day you want and we'll plan the route for you, stop by stop.",
   },
 ];
 
@@ -62,89 +62,84 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     else if (info.offset.x > SWIPE_OFFSET || info.velocity.x > SWIPE_VELOCITY) goPrev();
   }
 
+  // Carousel slide — full-width push, no fade, so the outgoing and incoming
+  // videos visibly pass each other like a real swipeable carousel.
   const variants = {
-    enter: (dir: number) => ({ opacity: 0, x: dir > 0 ? 60 : -60 }),
-    center: { opacity: 1, x: 0 },
-    exit: (dir: number) => ({ opacity: 0, x: dir > 0 ? -60 : 60 }),
+    enter: (dir: number) => ({ x: dir > 0 ? '100%' : '-100%' }),
+    center: { x: 0 },
+    exit: (dir: number) => ({ x: dir > 0 ? '-100%' : '100%' }),
   };
 
   return (
     <div className="absolute inset-0 z-50 bg-stone-950 text-white flex flex-col">
-      <AnimatePresence mode="wait" custom={direction} initial={false}>
-        <motion.div
-          key={step}
-          className="flex-1 flex flex-col touch-pan-y"
-          custom={direction}
-          variants={variants}
-          initial="enter"
-          animate="center"
-          exit="exit"
-          transition={{ duration: 0.25 }}
-          drag="x"
-          dragConstraints={{ left: 0, right: 0 }}
-          dragElastic={0.7}
-          dragSnapToOrigin
-          onDragEnd={onDragEnd}
-        >
+      <div className="relative flex-1 overflow-hidden">
+        <AnimatePresence custom={direction} initial={false}>
+          <motion.div
+            key={step}
+            className="absolute inset-0 flex flex-col touch-pan-y"
+            custom={direction}
+            variants={variants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            transition={{ type: 'spring', stiffness: 300, damping: 32 }}
+            drag="x"
+            dragConstraints={{ left: 0, right: 0 }}
+            dragElastic={0.7}
+            dragSnapToOrigin
+            onDragEnd={onDragEnd}
+          >
           {step === -1 ? (
             <div className="relative flex-1 flex flex-col items-center justify-center px-8">
               <StepVideo src={SPLASH_VIDEO} poster={SPLASH_IMAGE} className="opacity-40" />
               <div className="absolute inset-0 bg-gradient-to-t from-stone-950 via-stone-950/40 to-stone-950/60 pointer-events-none" />
               <div className="relative text-center">
-                <h1 className="font-serif text-5xl font-semibold tracking-tight">Yonda</h1>
+                <h1 className="font-logo text-5xl tracking-tight">Yonda</h1>
                 <p className="text-white/60 text-sm mt-3">
                   Travel guides by the people who live there.
                 </p>
               </div>
             </div>
           ) : (
-            <>
-              {/* Video — two thirds of the slide */}
-              <div className="relative shrink-0" style={{ flex: '2 1 0%' }}>
-                <StepVideo src={STEPS[step].video} poster={STEPS[step].image} />
-                <div className="absolute inset-0 bg-gradient-to-t from-stone-950 via-transparent to-stone-950/30 pointer-events-none" />
-              </div>
-              {/* Copy — remaining third */}
-              <div
-                className="flex flex-col items-center justify-center px-10 text-center"
-                style={{ flex: '1 1 0%' }}
-              >
+            // Video fills the whole slide (≈90% of the screen — the footer
+            // below takes the rest); the gradient + copy sit low, overlaid
+            // on the video rather than in a separate block beneath it.
+            <div className="relative flex-1">
+              <StepVideo src={STEPS[step].video} poster={STEPS[step].image} />
+              <div className="absolute inset-0 bg-gradient-to-t from-stone-950 via-stone-950/25 to-transparent pointer-events-none" />
+              <div className="absolute bottom-0 left-0 right-0 px-10 pb-10 text-center">
                 <h2 className="font-serif text-2xl font-semibold mb-3">{STEPS[step].title}</h2>
-                <p className="text-white/60 text-sm leading-relaxed max-w-xs">{STEPS[step].body}</p>
+                <p className="text-white/70 text-sm leading-relaxed max-w-xs mx-auto">{STEPS[step].body}</p>
               </div>
-            </>
+            </div>
           )}
-        </motion.div>
-      </AnimatePresence>
+          </motion.div>
+        </AnimatePresence>
+      </div>
 
-      {/* Footer — fixed layout: dots / skip / CTA, heights reserved so nothing jumps */}
+      {/* Footer — one slot, not two rows: dots sit inline where the CTA
+          would be on the first 3 slides, then the "Start exploring" CTA
+          takes that same slot (dots hidden) on the final slide. */}
       <div className="px-8 pb-12 pointer-events-none">
-        <div className={`flex justify-center gap-2 h-1.5 ${step < 0 ? 'invisible' : ''}`}>
-          {STEPS.map((_, i) => (
-            <div
-              key={i}
-              className={`h-1.5 rounded-full transition-all duration-300 ${
-                i === step ? 'w-6 bg-amber-400' : 'w-1.5 bg-white/25'
-              }`}
-            />
-          ))}
-        </div>
-        <button
-          onClick={finish}
-          className={`w-full text-center text-white/40 text-xs py-4 pointer-events-auto ${
-            step >= 0 && step < STEPS.length - 1 ? '' : 'invisible'
-          }`}
-        >
-          Skip
-        </button>
-        <button
-          onClick={goNext}
-          className={`w-full py-4 rounded-full bg-white text-stone-900 font-medium text-sm pointer-events-auto ${
-            step === -1 || step === STEPS.length - 1 ? '' : 'invisible pointer-events-none'
-          }`}
-        >
-          {step === -1 ? 'Get started' : 'Start exploring'}
-        </button>
+        {step === STEPS.length - 1 ? (
+          <button
+            onClick={finish}
+            className="w-full py-4 rounded-full bg-white text-stone-900 font-medium text-sm pointer-events-auto"
+          >
+            Start exploring
+          </button>
+        ) : (
+          <div className="flex items-center justify-center gap-2" style={{ height: 52 }}>
+            {Array.from({ length: STEPS.length + 1 }).map((_, i) => (
+              <div
+                key={i}
+                className={`h-1.5 rounded-full transition-all duration-300 ${
+                  i === step + 1 ? 'w-6 bg-amber-400' : 'w-1.5 bg-white/25'
+                }`}
+              />
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

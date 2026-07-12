@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
-import { Search, ArrowRight } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import { GuideCard } from './GuideCard';
 import { TypeFilterBar } from './TypeFilterBar';
 import { prettyDestination } from '@/lib/geo';
@@ -9,25 +9,45 @@ import type { Tenant } from '@/types/database';
 
 type Props = {
   tenants: Tenant[];
+  /** Owned guides for the signed-in user — empty when logged out. */
+  myGuides: Tenant[];
   activeType: string | null;
   onTypeChange: (type: string | null) => void;
-  onOpenSearch: () => void;
   onOpenGuide: (tenant: Tenant) => void;
   onExploreDestination: (tenants: Tenant[], label: string) => void;
+  /** 'explore' shows the curated rails; 'area' shows the map-viewport list —
+      same overlay panel, shared with the map's own "guides in this area". */
+  mode: 'explore' | 'area';
+  /** True when the panel is fully open (view === 'cards') rather than
+      resting as a peek strip — controls header clearance for the fixed
+      map/list toggle button, which only overlaps content in the open state. */
+  expanded: boolean;
+  areaGuides: Tenant[];
+  focusedSlug: string | null;
+  onFocusGuide: (tenant: Tenant) => void;
+  onShowAllInArea: () => void;
 };
 
 export function Landing({
   tenants,
+  myGuides,
   activeType,
   onTypeChange,
-  onOpenSearch,
   onOpenGuide,
   onExploreDestination,
+  mode,
+  expanded,
+  areaGuides,
+  focusedSlug,
+  onFocusGuide,
+  onShowAllInArea,
 }: Props) {
-  const filtered = useMemo(
-    () => (activeType ? tenants.filter((t) => t.guide_type === activeType) : tenants),
-    [tenants, activeType]
-  );
+  const myGuideSlugs = useMemo(() => new Set(myGuides.map((t) => t.slug)), [myGuides]);
+
+  const filtered = useMemo(() => {
+    if (activeType === 'saved') return tenants.filter((t) => myGuideSlugs.has(t.slug));
+    return activeType ? tenants.filter((t) => t.guide_type === activeType) : tenants;
+  }, [tenants, activeType, myGuideSlugs]);
 
   const featured = useMemo(
     () => [...filtered].filter((t) => t.hero_image).slice(0, 6),
@@ -52,54 +72,95 @@ export function Landing({
   );
 
   return (
-    <div className="h-full overflow-y-auto overscroll-contain bg-stone-50">
-      {/* Header — search pill */}
-      <div className="sticky top-0 z-20 bg-stone-50/95 backdrop-blur px-4 pt-4 pb-3">
-        <button
-          onClick={onOpenSearch}
-          className="w-full flex items-center gap-3 bg-white rounded-full px-5 py-3.5 shadow-md border border-stone-100 text-left"
-        >
-          <Search className="w-4 h-4 text-stone-500 shrink-0" />
-          <span className="text-sm text-stone-500">Where to?</span>
-        </button>
-        <TypeFilterBar active={activeType} onChange={onTypeChange} className="mt-3 -mx-4 px-4" />
+    <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-stone-50">
+      {/* Header — just the type filter (search and the back-to-explore
+          button both live on the map's own header now, which peeks through
+          above this panel; the map/list toggle itself is fixed above this,
+          in DiscoverClient). The fully-open state needs extra top clearance
+          so the toggle button doesn't overlap the chips — the peek strip
+          sits well below it, so it only needs the drag handle's own space. */}
+      <div
+        className={`sticky top-0 z-20 bg-stone-50/95 backdrop-blur px-4 pb-3 ${
+          expanded ? 'pt-[4.75rem]' : 'pt-1'
+        }`}
+      >
+        <TypeFilterBar active={activeType} onChange={onTypeChange} className="-mx-4 px-4" />
       </div>
 
-      <div className="pb-36">
-        {filtered.length === 0 ? (
-          <p className="text-center text-sm text-stone-400 py-16">No guides match that filter yet.</p>
-        ) : (
-          <>
-            {featured.length > 0 && (
-              <Rail title="Featured guides">
-                {featured.map((t) => (
-                  <GuideCard key={t.slug} tenant={t} variant="rail" onClick={() => onOpenGuide(t)} />
-                ))}
-              </Rail>
-            )}
+      {mode === 'area' ? (
+        <div className="pb-36 pt-2">
+          {areaGuides.length === 0 ? (
+            <div className="text-center py-16 px-4">
+              <p className="text-sm text-stone-500 mb-3">No guides in this area yet.</p>
+              {filtered.length > 0 && (
+                <button
+                  onClick={onShowAllInArea}
+                  className="text-sm font-medium text-stone-900 underline underline-offset-4"
+                >
+                  Show all {filtered.length} guides
+                </button>
+              )}
+            </div>
+          ) : (
+            <ul className="space-y-1 px-3">
+              {areaGuides.map((t) => (
+                <li key={t.slug}>
+                  <GuideCard
+                    tenant={t}
+                    active={focusedSlug === t.slug}
+                    onClick={() => onFocusGuide(t)}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : (
+        <div className="pb-36">
+          {/* My guides — always first, unaffected by the type filter */}
+          {myGuides.length > 0 && (
+            <Rail title="My guides">
+              {myGuides.map((t) => (
+                <GuideCard key={t.slug} tenant={t} variant="rail" onClick={() => onOpenGuide(t)} />
+              ))}
+            </Rail>
+          )}
 
-            {destinations.map(([slug, ts]) => (
-              <Rail
-                key={slug}
-                title={`Explore ${prettyDestination(slug)}`}
-                onMore={() => onExploreDestination(ts, prettyDestination(slug)!)}
-              >
-                {ts.map((t) => (
-                  <GuideCard key={t.slug} tenant={t} variant="rail" onClick={() => onOpenGuide(t)} />
-                ))}
-              </Rail>
-            ))}
+          {filtered.length === 0 ? (
+            <p className="text-center text-sm text-stone-400 py-16">No guides match that filter yet.</p>
+          ) : (
+            <>
+              {featured.length > 0 && (
+                <Rail title="Featured guides">
+                  {featured.map((t) => (
+                    <GuideCard key={t.slug} tenant={t} variant="rail" onClick={() => onOpenGuide(t)} />
+                  ))}
+                </Rail>
+              )}
 
-            {newest.length > 0 && (
-              <Rail title="New from locals">
-                {newest.map((t) => (
-                  <GuideCard key={t.slug} tenant={t} variant="rail" onClick={() => onOpenGuide(t)} />
-                ))}
-              </Rail>
-            )}
-          </>
-        )}
-      </div>
+              {destinations.map(([slug, ts]) => (
+                <Rail
+                  key={slug}
+                  title={`Explore ${prettyDestination(slug)}`}
+                  onMore={() => onExploreDestination(ts, prettyDestination(slug)!)}
+                >
+                  {ts.map((t) => (
+                    <GuideCard key={t.slug} tenant={t} variant="rail" onClick={() => onOpenGuide(t)} />
+                  ))}
+                </Rail>
+              ))}
+
+              {newest.length > 0 && (
+                <Rail title="New from locals">
+                  {newest.map((t) => (
+                    <GuideCard key={t.slug} tenant={t} variant="rail" onClick={() => onOpenGuide(t)} />
+                  ))}
+                </Rail>
+              )}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

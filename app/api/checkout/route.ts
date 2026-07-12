@@ -8,10 +8,15 @@ import { computeSplit, roundUpTarget } from '@/lib/split';
 
 export async function POST(req: NextRequest) {
   const body = await req.json();
-  const { tenantId, roundup, email, userId } = body;
+  const { tenantId, roundup, userId } = body;
 
   if (!tenantId) {
     return NextResponse.json({ error: 'tenantId is required' }, { status: 400 });
+  }
+  // A guide purchase must be tied to an account — the checkout page already
+  // redirects unauthenticated visitors to sign in, this is defense in depth.
+  if (!userId) {
+    return NextResponse.json({ error: 'Sign in required' }, { status: 401 });
   }
 
   const supabase = createSupabaseClient(
@@ -37,8 +42,7 @@ export async function POST(req: NextRequest) {
   // Ledger insert — best-effort until migration-impact.sql has run
   const { error: insertError } = await supabase.from('purchases').insert({
     tenant_id: tenant.id,
-    user_id: userId ?? null,
-    email: email ?? null,
+    user_id: userId,
     total_cents: base + roundupCents,
     author_cents: split.author_cents,
     project_cents: split.project_cents + roundupCents,

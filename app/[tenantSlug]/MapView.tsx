@@ -16,6 +16,9 @@ import { SearchBar } from './SearchBar';
 import { LocationOverlay } from './LocationOverlay';
 import { addLocalGuide } from '@/lib/guides';
 import { formatPrice } from '@/lib/reviews';
+import { fetchWalkingRoute } from '@/lib/directions';
+import { currentLightPreset, pitchForZoom } from '@/lib/mapStyle';
+import { terminatorPolygon } from '@/lib/terminator';
 import type { Tenant, LocationWithImages } from '@/types/database';
 
 type Props = {
@@ -65,15 +68,44 @@ export function MapView({ tenant, locations, preview = false }: Props) {
   const [openLocation, setOpenLocation] = useState<LocationWithImages | null>(null);
   const userMovedMap = useRef(false);
 
+  // Time-of-day lighting — matches the Explore map: Mapbox Standard has no
+  // "auto" preset, so we compute it from local time and refresh it
+  // periodically, so both maps shift from day to night the same way.
+  const [lightPreset, setLightPreset] = useState(currentLightPreset);
+  useEffect(() => {
+    const id = setInterval(() => {
+      setLightPreset((prev) => {
+        const next = currentLightPreset();
+        return next === prev ? prev : next;
+      });
+    }, 15 * 60 * 1000);
+    return () => clearInterval(id);
+  }, []);
+  useEffect(() => {
+    mapRef.current?.getMap().setConfigProperty('basemap', 'lightPreset', lightPreset);
+  }, [lightPreset]);
+
+  // Day/night terminator — the actual sun-lit vs dark hemisphere, shown as
+  // a soft overlay so the map reflects real daylight everywhere at once
+  // (not just the viewer's own local time, which lightPreset uses).
+  const [nightArea, setNightArea] = useState(() => terminatorPolygon());
+  useEffect(() => {
+    const id = setInterval(() => setNightArea(terminatorPolygon()), 5 * 60 * 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const isRoute = tenant.guide_type === 'route';
+
   const locationTypes = useMemo(
     () => Array.from(new Set(locations.map((l) => l.type))).sort(),
     [locations]
   );
 
-  // Apply search + type filter
+  // Apply search + type filter — route guides skip type filtering entirely,
+  // they're a fixed sequence of stops, not a browsable-by-category list.
   const filteredLocations = useMemo(() => {
     let result = locations;
-    if (activeType) result = result.filter((l) => l.type === activeType);
+    if (!isRoute && activeType) result = result.filter((l) => l.type === activeType);
     const q = searchQuery.trim().toLowerCase();
     if (q) {
       result = result.filter(
@@ -85,7 +117,32 @@ export function MapView({ tenant, locations, preview = false }: Props) {
       );
     }
     return result;
-  }, [locations, searchQuery, activeType]);
+  }, [locations, searchQuery, activeType, isRoute]);
+
+  // Route path — road-following geometry from Mapbox Directions through
+  // stops in their assigned sequence. Locations already arrive pre-ordered
+  // by `sequence` from the server page.
+  const [roadGeometry, setRoadGeometry] = useState<GeoJSON.LineString | null>(null);
+
+  useEffect(() => {
+    setRoadGeometry(null);
+    if (!isRoute || locations.length < 2) return;
+    let cancelled = false;
+    fetchWalkingRoute(locations.map((l) => [l.lng, l.lat] as [number, number])).then((route) => {
+      if (!cancelled && route) setRoadGeometry(route.geometry);
+    });
+    return () => { cancelled = true; };
+  }, [isRoute, locations]);
+
+  const routeLineGeoJSON = useMemo(() => {
+    if (!isRoute || locations.length < 2) return null;
+    // Straight-line fallback shown instantly while the real road geometry loads
+    const geometry: GeoJSON.LineString = roadGeometry ?? {
+      type: 'LineString',
+      coordinates: locations.map((l) => [l.lng, l.lat] as [number, number]),
+    };
+    return { type: 'Feature' as const, geometry, properties: {} };
+  }, [isRoute, locations, roadGeometry]);
 
   function sheetBottomPadding(h: number, state = sheetState) {
     if (state === 'peek') return Math.round(h * 0.12);
@@ -103,6 +160,7 @@ export function MapView({ tenant, locations, preview = false }: Props) {
     mapRef.current.flyTo({
       center: [loc.lng, loc.lat],
       zoom: 15,
+      pitch: pitchForZoom(15),
       duration: 450,
       padding: { top: 80, bottom: sheetBottomPadding(h, sheetState), left: 0, right: 0 },
     });
@@ -121,6 +179,7 @@ export function MapView({ tenant, locations, preview = false }: Props) {
     mapRef.current.flyTo({
       center: [loc.lng, loc.lat],
       zoom: 15,
+      pitch: pitchForZoom(15),
       duration: 500,
       padding: { top: 80, bottom: sheetBottomPadding(h, 'peek'), left: 0, right: 0 },
     });
@@ -149,6 +208,7 @@ export function MapView({ tenant, locations, preview = false }: Props) {
       mapRef.current.flyTo({
         center: [loc.lng, loc.lat],
         zoom: 15,
+        pitch: pitchForZoom(15),
         duration: 600,
         padding: { top: 80, bottom: sheetBottomPadding(h), left: 0, right: 0 },
       });
@@ -166,6 +226,7 @@ export function MapView({ tenant, locations, preview = false }: Props) {
       mapRef.current.flyTo({
         center: [loc.lng, loc.lat],
         zoom: 14,
+        pitch: pitchForZoom(14),
         duration: 400,
         padding: { top: 80, bottom: sheetBottomPadding(h), left: 0, right: 0 },
       });
@@ -193,7 +254,7 @@ export function MapView({ tenant, locations, preview = false }: Props) {
     const h = map.getContainer().offsetHeight;
     const pad = { top: 80, bottom: sheetBottomPadding(h), left: 40, right: 40 };
     if (targets.length === 1) {
-      map.flyTo({ center: [targets[0].lng, targets[0].lat], zoom: 14, duration: 500, padding: pad });
+      map.flyTo({ center: [targets[0].lng, targets[0].lat], zoom: 14, pitch: pitchForZoom(14), duration: 500, padding: pad });
     } else {
       const bounds = targets.reduce(
         (acc, l) => ([
@@ -207,15 +268,21 @@ export function MapView({ tenant, locations, preview = false }: Props) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locations, sheetState]);
 
-  const mapStyle = tenant.map_style ?? 'mapbox://styles/mapbox/streets-v12';
-
   return (
     <div className="relative w-full h-dvh overflow-hidden bg-stone-100">
       {/* Full-screen map */}
       <Map
         ref={mapRef}
         mapboxAccessToken={process.env.NEXT_PUBLIC_MAPBOX_TOKEN}
-        mapStyle={mapStyle}
+        mapStyle="mapbox://styles/mapbox/standard"
+        config={{
+          basemap: {
+            theme: 'default',
+            lightPreset,
+            show3dObjects: true,
+          },
+        }}
+        terrain={{ source: 'mapbox-dem', exaggeration: 1.4 }}
         initialViewState={{
           longitude: tenant.default_lng,
           latitude: tenant.default_lat,
@@ -223,12 +290,21 @@ export function MapView({ tenant, locations, preview = false }: Props) {
         }}
         style={{ width: '100%', height: '100%' }}
         onDragStart={() => { userMovedMap.current = true; }}
+        onZoom={(e) => {
+          // Only user-driven zoom (wheel/pinch) auto-tilts live — programmatic
+          // flyTo/fitBounds set their own target pitch (see calls below).
+          // Calling setPitch mid-flyTo would otherwise cancel the animation.
+          if (!(e as { originalEvent?: Event }).originalEvent) return;
+          const map = mapRef.current;
+          if (!map) return;
+          map.setPitch(pitchForZoom(map.getZoom()));
+        }}
         onLoad={() => {
           if (!mapRef.current || locations.length === 0) return;
           const h = mapRef.current.getContainer().offsetHeight;
           const pad = { top: 80, bottom: sheetBottomPadding(h, 'half'), left: 40, right: 40 };
           if (locations.length === 1) {
-            mapRef.current.flyTo({ center: [locations[0].lng, locations[0].lat], zoom: 14, padding: pad, duration: 0 });
+            mapRef.current.flyTo({ center: [locations[0].lng, locations[0].lat], zoom: 14, pitch: pitchForZoom(14), padding: pad, duration: 0 });
             return;
           }
           const lngs = locations.map((l) => l.lng);
@@ -237,10 +313,48 @@ export function MapView({ tenant, locations, preview = false }: Props) {
             [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]],
             { padding: pad, maxZoom: 14, duration: 0 }
           );
+          mapRef.current.setPitch(pitchForZoom(mapRef.current.getZoom()));
         }}
       >
+        <Source
+          id="mapbox-dem"
+          type="raster-dem"
+          url="mapbox://mapbox.terrain-rgb"
+          tileSize={512}
+          maxzoom={14}
+        />
+
+        {/* Day/night terminator — real sun-lit vs dark hemisphere */}
+        <Source id="night-area" type="geojson" data={nightArea}>
+          <Layer
+            id="night-area-fill"
+            type="fill"
+            slot="middle"
+            paint={{ 'fill-color': '#0a1128', 'fill-opacity': 0.35 }}
+          />
+        </Source>
+
+        {/* Route path — connects stops in sequence order */}
+        {routeLineGeoJSON && (
+          <Source id="route-path" type="geojson" data={routeLineGeoJSON}>
+            <Layer
+              id="route-path-line"
+              type="line"
+              layout={{ 'line-cap': 'round', 'line-join': 'round' }}
+              paint={
+                roadGeometry
+                  // Real road-following geometry — solid line
+                  ? { 'line-color': '#78716c', 'line-width': 3 }
+                  // Straight-line fallback while Directions loads — dashed
+                  // signals "not yet the real path"
+                  : { 'line-color': '#a8a29e', 'line-width': 3, 'line-dasharray': [0.2, 1.6] }
+              }
+            />
+          </Source>
+        )}
+
         {/* Location pins */}
-        {filteredLocations.map((loc) => (
+        {filteredLocations.map((loc, i) => (
           <Marker
             key={loc.id}
             longitude={loc.lng}
@@ -262,7 +376,9 @@ export function MapView({ tenant, locations, preview = false }: Props) {
               }`}
             >
               {(() => {
-                const TypeIcon = isLocked(loc.id) ? LockSimple : (TYPE_ICONS[loc.type] ?? MapPin);
+                if (isLocked(loc.id)) return <LockSimple weight="bold" size={13} />;
+                if (isRoute) return <span className="tabular-nums leading-none">{i + 1}</span>;
+                const TypeIcon = TYPE_ICONS[loc.type] ?? MapPin;
                 return <TypeIcon weight="bold" size={13} />;
               })()}
               {!isLocked(loc.id) && activeLocationId === loc.id && (
@@ -321,7 +437,7 @@ export function MapView({ tenant, locations, preview = false }: Props) {
       {/* Location overlay */}
       <LocationOverlay
         location={openLocation}
-        tenantSlug={tenant.slug}
+        tenant={tenant}
         onClose={() => { setOpenLocation(null); }}
       />
 

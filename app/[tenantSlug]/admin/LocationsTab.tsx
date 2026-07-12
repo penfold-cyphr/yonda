@@ -21,6 +21,11 @@ export function LocationsTab({ tenant, locations }: Props) {
   const [editingId, setEditingId] = useState<string | 'new' | null>(null);
   const [list, setList] = useState(locations);
   const router = useRouter();
+  const isRoute = tenant.guide_type === 'route';
+
+  const sortedList = isRoute
+    ? [...list].sort((a, b) => (a.sequence ?? Infinity) - (b.sequence ?? Infinity))
+    : list;
 
   async function togglePublished(loc: LocationWithImages) {
     const supabase = createClient();
@@ -69,13 +74,18 @@ export function LocationsTab({ tenant, locations }: Props) {
       </div>
 
       <div className="space-y-2">
-        {list.map((loc) => (
+        {sortedList.map((loc) => (
           <div
             key={loc.id}
             className={`flex items-center gap-3 bg-white rounded-xl p-3 border ${
               loc.is_published ? 'border-stone-200' : 'border-stone-200 opacity-60'
             }`}
           >
+            {isRoute && (
+              <div className="flex items-center justify-center w-6 h-6 rounded-full bg-stone-100 text-stone-600 text-xs font-semibold shrink-0 tabular-nums">
+                {loc.sequence ?? '–'}
+              </div>
+            )}
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
                 <span className="font-medium text-stone-900 text-sm truncate">{loc.name}</span>

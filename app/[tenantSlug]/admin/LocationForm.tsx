@@ -33,6 +33,8 @@ export function LocationForm({ tenant, location, onSave, onCancel }: Props) {
     phone: location?.phone ?? '',
     featured: location?.featured ?? false,
     is_published: location?.is_published ?? true,
+    sequence: location?.sequence?.toString() ?? '',
+    show_hours: location?.show_hours ?? false,
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -62,6 +64,8 @@ export function LocationForm({ tenant, location, onSave, onCancel }: Props) {
       phone: form.phone.trim() || null,
       featured: form.featured,
       is_published: form.is_published,
+      sequence: form.sequence ? Number(form.sequence) : null,
+      show_hours: form.show_hours,
     };
 
     const supabase = createClient();
@@ -146,6 +150,17 @@ export function LocationForm({ tenant, location, onSave, onCancel }: Props) {
             className="input" placeholder="beach, swimming, nature" />
         </Field>
 
+        {tenant.guide_type === 'route' && (
+          <Field label="Stop order">
+            <input type="number" min={1} value={form.sequence}
+              onChange={(e) => set('sequence', e.target.value)} className="input"
+              placeholder="1" />
+            <p className="text-xs text-stone-400 mt-1">
+              Position in the route — stop 1 comes first, and so on.
+            </p>
+          </Field>
+        )}
+
         <div className="grid grid-cols-2 gap-3">
           <Field label="Website">
             <input value={form.website} onChange={(e) => set('website', e.target.value)}
@@ -195,6 +210,15 @@ export function LocationForm({ tenant, location, onSave, onCancel }: Props) {
             Published
           </label>
         </div>
+
+        <label className="flex items-center gap-2 text-sm text-stone-700 cursor-pointer">
+          <input type="checkbox" checked={form.show_hours} onChange={(e) => set('show_hours', e.target.checked)}
+            className="rounded border-stone-300" />
+          Show opening hours
+        </label>
+        <p className="text-xs text-stone-400 -mt-3">
+          Only turn this on if the hours are genuinely useful to a visitor — skip it for spots that are simply always open.
+        </p>
 
         {error && <p className="text-sm text-red-600">{error}</p>}
 

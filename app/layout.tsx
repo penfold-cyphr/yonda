@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import { Inter } from 'next/font/google';
 import { Fraunces } from 'next/font/google';
+import { Goblin_One } from 'next/font/google';
 import './globals.css';
 
 const inter = Inter({
@@ -14,6 +15,14 @@ const fraunces = Fraunces({
   subsets: ['latin'],
   display: 'swap',
   axes: ['opsz', 'SOFT', 'WONK'],
+});
+
+// Yonda wordmark only — see --font-logo in globals.css
+const goblinOne = Goblin_One({
+  variable: '--font-goblin',
+  subsets: ['latin'],
+  weight: '400',
+  display: 'swap',
 });
 
 export const metadata: Metadata = {
@@ -41,7 +50,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${inter.variable} ${fraunces.variable} h-full antialiased`}>
+    <html lang="en" className={`${inter.variable} ${fraunces.variable} ${goblinOne.variable} h-full antialiased`}>
       <body className="min-h-full">{children}</body>
     </html>
   );
