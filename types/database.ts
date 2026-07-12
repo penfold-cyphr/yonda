@@ -16,7 +16,7 @@ export type Database = {
           map_style: string | null;
           brand_color: string | null;
           is_published: boolean;
-          guide_type: 'venue' | 'route' | 'geo' | 'visual' | null;
+          guide_type: 'location' | 'route' | 'geo' | null;
           author_name: string | null;
           author_bio: string | null;
           author_avatar: string | null;
@@ -42,7 +42,7 @@ export type Database = {
           map_style?: string | null;
           brand_color?: string | null;
           is_published?: boolean;
-          guide_type?: 'venue' | 'route' | 'geo' | 'visual' | null;
+          guide_type?: 'location' | 'route' | 'geo' | null;
           author_name?: string | null;
           author_bio?: string | null;
           author_avatar?: string | null;
@@ -62,7 +62,7 @@ export type Database = {
           map_style?: string | null;
           brand_color?: string | null;
           is_published?: boolean;
-          guide_type?: 'venue' | 'route' | 'geo' | 'visual' | null;
+          guide_type?: 'location' | 'route' | 'geo' | null;
           author_name?: string | null;
           author_bio?: string | null;
           author_avatar?: string | null;
@@ -110,6 +110,10 @@ export type Database = {
           audio_url: string | null;
           featured: boolean;
           is_published: boolean;
+          // Route Guide UX (migration-guide-types.sql / migration-route-guides.sql)
+          sequence: number | null;
+          unlock_method: 'visible' | 'scan' | 'proximity';
+          show_hours: boolean;
           created_at: string;
           updated_at: string;
         };
@@ -132,6 +136,9 @@ export type Database = {
           audio_url?: string | null;
           featured?: boolean;
           is_published?: boolean;
+          sequence?: number | null;
+          unlock_method?: 'visible' | 'scan' | 'proximity';
+          show_hours?: boolean;
           created_at?: string;
           updated_at?: string;
         };
@@ -154,6 +161,9 @@ export type Database = {
           audio_url?: string | null;
           featured?: boolean;
           is_published?: boolean;
+          sequence?: number | null;
+          unlock_method?: 'visible' | 'scan' | 'proximity';
+          show_hours?: boolean;
           created_at?: string;
           updated_at?: string;
         };

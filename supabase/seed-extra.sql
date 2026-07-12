@@ -25,7 +25,7 @@ values
     'From the Bronx block parties that started it all to the Harlem stages that made it legend — the real geography of hip hop, uptown.',
     'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=1200&q=80',
     40.8160, -73.9400, 12, '#92400e', true,
-    'venue',
+    'location',
     'Andre Carter',
     'Bronx-born DJ and hip hop historian. Been collecting records and stories uptown since 1989.',
     1200, 'USD'
@@ -37,7 +37,7 @@ on conflict (id) do nothing;
 -- ----------------------------------------------------------------------------
 
 insert into public.locations
-  (id, tenant_id, name, type, short_description, description, lat, lng, address, neighbourhood, tags, price_level, featured, opening_hours)
+  (id, tenant_id, name, type, short_description, description, lat, lng, address, neighbourhood, tags, price_level, featured, opening_hours, sequence, show_hours)
 values
   (
     '50c00001-0000-0000-0000-000000000005',
@@ -47,7 +47,8 @@ values
     'Start at the Whitechapel end and walk north. Nothing here stays up longer than a few months, which is the point — the street repaints itself. Look up: the best pieces are above the shopfronts where the buffers don''t reach.',
     51.5217, -0.0714, 'Brick Lane, E1', 'Spitalfields',
     array['street-art','murals','walk','market'], 1, true,
-    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}'
+    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}',
+    1, false
   ),
   (
     '50c00002-0000-0000-0000-000000000005',
@@ -57,7 +58,8 @@ values
     'The most prestigious legal wall in London. Village Underground curates who paints it, so the standard is gallery-level and the turnover means you never see the same wall twice. The tube carriages on the roof are studios.',
     51.5254, -0.0800, 'Holywell Lane, EC2A', 'Shoreditch',
     array['street-art','mural','legal-wall','curated'], 1, true,
-    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}'
+    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}',
+    2, false
   ),
   (
     '50c00003-0000-0000-0000-000000000005',
@@ -67,7 +69,8 @@ values
     'The courtyard by Cargo holds pieces that have survived a decade — a rarity here. The street between Shoreditch High Street and Curtain Road picks up new stencil work weekly. Check the car park walls on both sides.',
     51.5262, -0.0797, 'Rivington Street, EC2A', 'Shoreditch',
     array['street-art','stencil','history'], 1, false,
-    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}'
+    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}',
+    3, false
   ),
   (
     '50c00004-0000-0000-0000-000000000005',
@@ -77,7 +80,8 @@ values
     'No curation here. The car park walls off Sclater Street are where crews go over each other week after week. Come on a Sunday when the flea market fills the yard and the walls have fresh work from Saturday night.',
     51.5228, -0.0723, 'Sclater Street, E1', 'Spitalfields',
     array['street-art','tags','raw','market'], 1, false,
-    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}'
+    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}',
+    4, false
   ),
   (
     '50c00005-0000-0000-0000-000000000005',
@@ -87,7 +91,8 @@ values
     'The tension of Shoreditch in one street: text pieces and paste-ups commenting on the boutiques they''re stuck next to. Short, dense, and the best place on the route to see how fast the area is changing.',
     51.5240, -0.0730, 'Redchurch Street, E2', 'Shoreditch',
     array['street-art','paste-up','shopping'], 2, false,
-    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}'
+    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}',
+    5, false
   ),
   (
     '50c00006-0000-0000-0000-000000000005',
@@ -97,15 +102,16 @@ values
     'Open since 1974 and never closed since. The salt beef beigel with mustard and a gherkin is the canonical end to this route. Cash-friendly, brutally quick queue, no seats worth having — eat it on the walk back down Brick Lane.',
     51.5246, -0.0717, '159 Brick Lane, E1 6SB', 'Spitalfields',
     array['food','bagel','institution','late-night'], 1, false,
-    '{"monday":"open 24h","tuesday":"open 24h","wednesday":"open 24h","thursday":"open 24h","friday":"open 24h","saturday":"open 24h","sunday":"open 24h"}'
+    '{"monday":"open 24h","tuesday":"open 24h","wednesday":"open 24h","thursday":"open 24h","friday":"open 24h","saturday":"open 24h","sunday":"open 24h"}',
+    6, true
   );
 
 -- ----------------------------------------------------------------------------
--- Locations — Hip Hop New York (venue guide)
+-- Locations — Hip Hop New York (location guide)
 -- ----------------------------------------------------------------------------
 
 insert into public.locations
-  (id, tenant_id, name, type, short_description, description, lat, lng, address, neighbourhood, tags, price_level, featured, opening_hours)
+  (id, tenant_id, name, type, short_description, description, lat, lng, address, neighbourhood, tags, price_level, featured, opening_hours, sequence, show_hours)
 values
   (
     '60c00001-0000-0000-0000-000000000006',
@@ -115,7 +121,8 @@ values
     'Every genre passed through the Apollo, and hip hop was no exception. Wednesday Amateur Night is the same brutal, brilliant crowd that launched careers for 90 years. Rub the Tree of Hope stump before you watch anyone perform.',
     40.8100, -73.9500, '253 W 125th St, Harlem', 'Harlem',
     array['music','venue','history','amateur-night'], 2, true,
-    '{"wednesday":"19:30-22:00","thursday":"varies","friday":"varies","saturday":"varies"}'
+    '{"wednesday":"19:30-22:00","thursday":"varies","friday":"varies","saturday":"varies"}',
+    null, true
   ),
   (
     '60c00002-0000-0000-0000-000000000006',
@@ -125,7 +132,8 @@ values
     'Blocks from where Kool Herc ran the party that started everything, the museum covers all four elements: DJing, MCing, breaking, and graffiti. The listening stations alone are worth the ticket. Book ahead on weekends.',
     40.8130, -73.9290, 'Bronx Point, 610 Exterior St', 'South Bronx',
     array['museum','history','culture','four-elements'], 2, true,
-    '{"tuesday":"11:00-17:00","wednesday":"11:00-17:00","thursday":"11:00-17:00","friday":"11:00-18:00","saturday":"10:00-18:00","sunday":"11:00-17:00"}'
+    '{"tuesday":"11:00-17:00","wednesday":"11:00-17:00","thursday":"11:00-17:00","friday":"11:00-18:00","saturday":"10:00-18:00","sunday":"11:00-17:00"}',
+    null, true
   ),
   (
     '60c00003-0000-0000-0000-000000000006',
@@ -135,7 +143,8 @@ values
     'Founded by Ray "Sting Ray" Rodriguez to give writers a legal wall, the Hall of Fame is repainted by invitation every year. Peer through the gates any day; come during the summer jam to watch pieces go up live.',
     40.7947, -73.9450, 'E 106th St & Park Ave', 'East Harlem',
     array['graffiti','legal-wall','history'], 1, false,
-    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}'
+    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}',
+    null, false
   ),
   (
     '60c00004-0000-0000-0000-000000000006',
@@ -145,7 +154,8 @@ values
     'The Entertainer''s Basketball Classic made Rucker the crossover point of hip hop and hoops: Jay-Z and Fat Joe ran teams, Kevin Durant dropped 66 here. Summer evenings, the sideline is the show.',
     40.8296, -73.9362, '155th St & Frederick Douglass Blvd', 'Harlem',
     array['basketball','streetball','summer','culture'], 1, false,
-    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}'
+    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}',
+    null, false
   ),
   (
     '60c00005-0000-0000-0000-000000000006',
@@ -155,7 +165,8 @@ values
     'Look up along the Grand Concourse: each sign is a Bronx native who made it, from Grandmaster Flash to Fat Joe. Start at 161st by the courthouse and walk north — it doubles as a South Bronx architecture tour.',
     40.8265, -73.9227, 'Grand Concourse at E 161st St', 'South Bronx',
     array['history','walk','legends'], 1, false,
-    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}'
+    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}',
+    null, false
   ),
   (
     '60c00006-0000-0000-0000-000000000006',
@@ -165,7 +176,8 @@ values
     'Sylvia Woods fed Harlem for sixty years and the restaurant is still family-run. Sunday gospel brunch needs a reservation; the smothered chicken and cornbread do not need an introduction. Check the photo wall by the register.',
     40.8082, -73.9451, '328 Malcolm X Blvd', 'Harlem',
     array['soul-food','institution','brunch','gospel'], 2, false,
-    '{"monday":"11:00-20:00","tuesday":"11:00-20:00","wednesday":"11:00-20:00","thursday":"11:00-20:00","friday":"11:00-21:00","saturday":"11:00-21:00","sunday":"10:00-19:00"}'
+    '{"monday":"11:00-20:00","tuesday":"11:00-20:00","wednesday":"11:00-20:00","thursday":"11:00-20:00","friday":"11:00-21:00","saturday":"11:00-21:00","sunday":"10:00-19:00"}',
+    null, true
   );
 
 -- ----------------------------------------------------------------------------

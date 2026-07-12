@@ -23,7 +23,7 @@ create table if not exists public.tenants (
   map_style    text default 'mapbox://styles/mapbox/streets-v12',
   brand_color  text default '#92400e',
   is_published boolean not null default false,
-  guide_type   text check (guide_type in ('venue', 'route', 'geo', 'visual')),
+  guide_type   text check (guide_type in ('location', 'route', 'geo')),
   author_name  text,
   author_bio   text,
   author_avatar text,
@@ -32,7 +32,7 @@ create table if not exists public.tenants (
 
 -- Migration: add guide type + author fields to existing tenants tables
 alter table public.tenants
-  add column if not exists guide_type   text check (guide_type in ('venue', 'route', 'geo', 'visual')),
+  add column if not exists guide_type   text check (guide_type in ('location', 'route', 'geo')),
   add column if not exists author_name  text,
   add column if not exists author_bio   text,
   add column if not exists author_avatar text;
@@ -63,6 +63,9 @@ create table if not exists public.locations (
   audio_url        text,
   featured         boolean not null default false,
   is_published     boolean not null default true,
+  sequence         int,
+  unlock_method    text not null default 'visible' check (unlock_method in ('visible', 'scan', 'proximity')),
+  show_hours       boolean not null default false,
   created_at       timestamptz not null default now(),
   updated_at       timestamptz not null default now()
 );

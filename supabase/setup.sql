@@ -23,7 +23,7 @@ create table public.tenants (
   map_style     text default 'mapbox://styles/mapbox/streets-v12',
   brand_color   text default '#92400e',
   is_published  boolean not null default false,
-  guide_type    text check (guide_type in ('venue', 'route', 'geo', 'visual')),
+  guide_type    text check (guide_type in ('location', 'route', 'geo')),
   author_name   text,
   author_bio    text,
   author_avatar text,
@@ -64,6 +64,11 @@ create table public.locations (
   audio_url         text,
   featured          boolean not null default false,
   is_published      boolean not null default true,
+  -- Route Guide UX: stop order, proximity-unlock behavior, and admin-gated
+  -- opening-hours visibility (see docs/DATA_ARCHITECTURE.md §3)
+  sequence          int,
+  unlock_method     text not null default 'visible' check (unlock_method in ('visible', 'scan', 'proximity')),
+  show_hours        boolean not null default false,
   created_at        timestamptz not null default now(),
   updated_at        timestamptz not null default now()
 );
@@ -282,7 +287,7 @@ values
     'The real Barbados — pink-sand beaches, rum shops, proper fish cutters, and the places visitors rarely find.',
     'https://images.unsplash.com/photo-1506929562872-bb421503ef21?w=1200&q=80',
     13.1939, -59.5432, 11, '#92400e', true,
-    'venue',
+    'location',
     'Marcus Reid',
     'Barbadian travel writer and rum shop regular. Born in St. Philip, now based in Bridgetown.',
     900, 'GBP'
@@ -306,7 +311,7 @@ values
     'The Atlantic side of Barbados — cliff walks, empty beaches, ancient forest, and pottery villages that tourists never reach.',
     'https://images.unsplash.com/photo-1551632811-561732d1e306?w=1200&q=80',
     13.2000, -59.5300, 11, '#92400e', true,
-    'geo',
+    'route',
     'Jerome Springer',
     'Trail runner and nature guide. Has mapped every walkable path on the Atlantic coast over the past decade.',
     750, 'GBP'
@@ -318,18 +323,18 @@ values
     'Barbados''s carnival season runs from May to Kadooment Day in August — calypso finals, 4am paint jams, and 40,000 people in costume on Spring Garden.',
     'https://images.unsplash.com/photo-1533929736458-ca588d08c8be?w=1200&q=80',
     13.1100, -59.6200, 13, '#92400e', true,
-    'visual',
+    'location',
     'Nia Alleyne',
     'Culture journalist and Cropover veteran. Covered every Kadooment Day since 2008 for the Nation newspaper.',
     500, 'GBP'
   );
 
 -- ----------------------------------------------------------------------------
--- Locations — Barbados (venue guide)
+-- Locations — Barbados (location guide)
 -- ----------------------------------------------------------------------------
 
 insert into public.locations
-  (id, tenant_id, name, type, short_description, description, lat, lng, address, neighbourhood, tags, price_level, featured, opening_hours)
+  (id, tenant_id, name, type, short_description, description, lat, lng, address, neighbourhood, tags, price_level, featured, opening_hours, sequence, show_hours)
 values
   (
     '10c00001-0000-0000-0000-000000000001',
@@ -339,7 +344,8 @@ values
     'On the south-east coast where the Atlantic meets the Caribbean, Crane Beach has been drawing visitors since the 1800s. The pink tinge comes from crushed coral. Waves here are real — good for bodysurfing, not for toddlers. The clifftop above offers one of the best views on the island.',
     13.0939, -59.4469, 'Crane, St Philip', 'St Philip',
     array['beach','atlantic','swimming','bodysurfing','views'], 1, true,
-    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}'
+    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}',
+    null, false
   ),
   (
     '10c00002-0000-0000-0000-000000000001',
@@ -349,7 +355,8 @@ values
     'Every Friday and Saturday night, the fishing village of Oistins transforms into an outdoor party. Vendors grill fresh catch — mahi-mahi, flying fish, shrimp — to order at communal tables. Go hungry, arrive by 8pm.',
     13.0672, -59.5432, 'Oistins, Christ Church', 'Oistins',
     array['food','fish','nightlife','local','friday'], 2, true,
-    '{"friday":"17:00-23:00","saturday":"17:00-23:00"}'
+    '{"friday":"17:00-23:00","saturday":"17:00-23:00"}',
+    null, true
   ),
   (
     '10c00003-0000-0000-0000-000000000001',
@@ -359,7 +366,8 @@ values
     'A cutter is a salt-bread sandwich, and Cuz''s marlin cutter with cheese is the island''s most argued-about lunch. The shack sits behind Pebbles Beach. Cash only, expect a wait at noon, worth every minute.',
     13.0778, -59.6103, 'Pebbles Beach, Bay Street, Bridgetown', 'Garrison',
     array['food','cutter','fish','lunch','cheap-eats'], 1, true,
-    '{"monday":"10:00-15:30","tuesday":"10:00-15:30","wednesday":"10:00-15:30","thursday":"10:00-15:30","friday":"10:00-15:30"}'
+    '{"monday":"10:00-15:30","tuesday":"10:00-15:30","wednesday":"10:00-15:30","thursday":"10:00-15:30","friday":"10:00-15:30"}',
+    null, true
   ),
   (
     '10c00004-0000-0000-0000-000000000001',
@@ -369,7 +377,8 @@ values
     'The rum shop is Barbados''s living room, and John Moore''s in Weston is the classic — a blue-painted shack on the beach road pouring Cockspur and Mount Gay to a genuinely mixed crowd. Order a bottle, a bowl of ice, and settle in.',
     13.2258, -59.6394, 'Weston, St James', 'Weston',
     array['rum','bar','local','sunset','west-coast'], 1, false,
-    '{"monday":"10:00-22:00","tuesday":"10:00-22:00","wednesday":"10:00-22:00","thursday":"10:00-22:00","friday":"10:00-23:00","saturday":"10:00-23:00","sunday":"10:00-22:00"}'
+    '{"monday":"10:00-22:00","tuesday":"10:00-22:00","wednesday":"10:00-22:00","thursday":"10:00-22:00","friday":"10:00-23:00","saturday":"10:00-23:00","sunday":"10:00-22:00"}',
+    null, true
   ),
   (
     '10c00005-0000-0000-0000-000000000001',
@@ -379,7 +388,8 @@ values
     'Anthony Hunte planted a sink-hole gully in the island''s centre and created something between a botanical garden and an opera set. Paths spiral down through giant palms while Maria Callas plays from hidden speakers.',
     13.1846, -59.5568, 'Castle Grant, St Joseph', 'St Joseph',
     array['garden','nature','quiet','inland'], 2, false,
-    '{"monday":"09:00-16:00","tuesday":"09:00-16:00","wednesday":"09:00-16:00","thursday":"09:00-16:00","friday":"09:00-16:00","saturday":"09:00-16:00","sunday":"09:00-16:00"}'
+    '{"monday":"09:00-16:00","tuesday":"09:00-16:00","wednesday":"09:00-16:00","thursday":"09:00-16:00","friday":"09:00-16:00","saturday":"09:00-16:00","sunday":"09:00-16:00"}',
+    null, true
   ),
   (
     '10c00006-0000-0000-0000-000000000001',
@@ -389,7 +399,8 @@ values
     'The road from St Nicholas Abbey climbs through a mahogany avenue and suddenly opens onto the entire Scotland District — cliffs, palms, and the Atlantic to the horizon. Come in late afternoon when the light goes gold.',
     13.2569, -59.5842, 'Cherry Tree Hill, St Andrew', 'Scotland District',
     array['viewpoint','photo','drive','sunset'], 1, false,
-    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}'
+    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}',
+    null, false
   );
 
 -- ----------------------------------------------------------------------------
@@ -397,7 +408,7 @@ values
 -- ----------------------------------------------------------------------------
 
 insert into public.locations
-  (id, tenant_id, name, type, short_description, description, lat, lng, address, neighbourhood, tags, price_level, featured, opening_hours)
+  (id, tenant_id, name, type, short_description, description, lat, lng, address, neighbourhood, tags, price_level, featured, opening_hours, sequence, show_hours)
 values
   (
     '20c00001-0000-0000-0000-000000000002',
@@ -407,7 +418,8 @@ values
     'The town''s working fish market is the anchor of the route. Watch the morning catch come in, and if you''re self-catering, buy here: the vendors will bone and bag flying fish while you wait.',
     13.2521, -59.6440, 'Church Street, Speightstown', 'Speightstown',
     array['market','fish','morning','local'], 1, true,
-    '{"monday":"07:00-16:00","tuesday":"07:00-16:00","wednesday":"07:00-16:00","thursday":"07:00-16:00","friday":"07:00-17:00","saturday":"07:00-13:00"}'
+    '{"monday":"07:00-16:00","tuesday":"07:00-16:00","wednesday":"07:00-16:00","thursday":"07:00-16:00","friday":"07:00-17:00","saturday":"07:00-13:00"}',
+    1, true
   ),
   (
     '20c00002-0000-0000-0000-000000000002',
@@ -417,7 +429,8 @@ values
     'Second stop, one street back from the waterfront. The building is 18th-century; the menu is pure Bajan home cooking. Thursday is cou-cou and flying fish day — arrive before noon or it''s gone.',
     13.2513, -59.6431, 'Queen Street, Speightstown', 'Speightstown',
     array['cafe','breakfast','cou-cou','bajan'], 2, true,
-    '{"monday":"08:00-15:00","tuesday":"08:00-15:00","wednesday":"08:00-15:00","thursday":"08:00-15:00","friday":"08:00-15:00","saturday":"08:00-14:00"}'
+    '{"monday":"08:00-15:00","tuesday":"08:00-15:00","wednesday":"08:00-15:00","thursday":"08:00-15:00","friday":"08:00-15:00","saturday":"08:00-14:00"}',
+    2, true
   ),
   (
     '20c00003-0000-0000-0000-000000000002',
@@ -427,7 +440,8 @@ values
     'Third stop, on the beach at the north end of town. Half deli, half café, with tables that back straight onto the sand. The wood-fired pizzas and the deli counter make it the route''s long lunch.',
     13.2540, -59.6447, 'Orange Street, Speightstown', 'Speightstown',
     array['deli','pizza','beach','lunch','wine'], 3, false,
-    '{"tuesday":"09:00-17:00","wednesday":"09:00-17:00","thursday":"09:00-17:00","friday":"09:00-21:00","saturday":"09:00-21:00","sunday":"09:00-16:00"}'
+    '{"tuesday":"09:00-17:00","wednesday":"09:00-17:00","thursday":"09:00-17:00","friday":"09:00-21:00","saturday":"09:00-21:00","sunday":"09:00-16:00"}',
+    3, true
   ),
   (
     '20c00004-0000-0000-0000-000000000002',
@@ -437,15 +451,16 @@ values
     'The final stop is a Speightstown institution: a rum bar and canteen built out over the sea on wooden stilts. Buffet lunch by day, cold Banks and loud dominoes by evening. Stay for sunset.',
     13.2508, -59.6444, 'Queen Street, Speightstown', 'Speightstown',
     array['rum','bar','sunset','dominoes','local'], 1, true,
-    '{"monday":"11:00-22:00","tuesday":"11:00-22:00","wednesday":"11:00-22:00","thursday":"11:00-22:00","friday":"11:00-23:00","saturday":"11:00-23:00"}'
+    '{"monday":"11:00-22:00","tuesday":"11:00-22:00","wednesday":"11:00-22:00","thursday":"11:00-22:00","friday":"11:00-23:00","saturday":"11:00-23:00"}',
+    4, true
   );
 
 -- ----------------------------------------------------------------------------
--- Locations — Hiking the East Coast (geo guide)
+-- Locations — Hiking the East Coast (route guide, in walking order)
 -- ----------------------------------------------------------------------------
 
 insert into public.locations
-  (id, tenant_id, name, type, short_description, description, lat, lng, address, neighbourhood, tags, price_level, featured, opening_hours)
+  (id, tenant_id, name, type, short_description, description, lat, lng, address, neighbourhood, tags, price_level, featured, opening_hours, sequence, show_hours)
 values
   (
     '30c00001-0000-0000-0000-000000000003',
@@ -455,7 +470,8 @@ values
     'The giant coral boulder standing in the surf at Bathsheba is the image of the east coast. The pools around it (the Soup Bowl) host world-class surf. Swim only in the shallow rock pools at low tide — the currents are serious.',
     13.2126, -59.5261, 'Bathsheba, St Joseph', 'Bathsheba',
     array['viewpoint','surf','photo','atlantic'], 1, true,
-    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}'
+    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}',
+    2, false
   ),
   (
     '30c00002-0000-0000-0000-000000000003',
@@ -465,7 +481,8 @@ values
     'Created by horticulturist Iris Bannochie in 1954 on a cliff above the fishing village. The self-guided trail takes about an hour and the shade makes it the perfect midday pause on a coast walk.',
     13.2168, -59.5219, 'Bathsheba, St Joseph', 'Bathsheba',
     array['garden','shade','walk','nature'], 2, false,
-    '{"monday":"09:00-16:30","tuesday":"09:00-16:30","wednesday":"09:00-16:30","thursday":"09:00-16:30","friday":"09:00-16:30","saturday":"09:00-16:30","sunday":"09:00-16:30"}'
+    '{"monday":"09:00-16:30","tuesday":"09:00-16:30","wednesday":"09:00-16:30","thursday":"09:00-16:30","friday":"09:00-16:30","saturday":"09:00-16:30","sunday":"09:00-16:30"}',
+    3, true
   ),
   (
     '30c00003-0000-0000-0000-000000000003',
@@ -475,7 +492,8 @@ values
     'Almost all of the Atlantic coast is unswimmable, which is what makes Bath special: an offshore reef creates a calm, protected pool. Picnic tables under the casuarinas, a beach bar at weekends, and rarely more than a handful of people.',
     13.1650, -59.4816, 'Bath, St John', 'St John',
     array['beach','swimming','safe','picnic','quiet'], 1, true,
-    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}'
+    '{"monday":"open","tuesday":"open","wednesday":"open","thursday":"open","friday":"open","saturday":"open","sunday":"open"}',
+    1, false
   ),
   (
     '30c00004-0000-0000-0000-000000000003',
@@ -485,15 +503,16 @@ values
     'The potters of Chalky Mount work the same red clay seam their ancestors did. Workshops are open to visitors — watch a monkey jar take shape on a kick wheel, then buy it fired a few days later. The walk up rewards you with a full Scotland District panorama.',
     13.2280, -59.5480, 'Chalky Mount, St Andrew', 'Scotland District',
     array['craft','pottery','village','views','history'], 2, false,
-    '{"monday":"09:00-16:00","tuesday":"09:00-16:00","wednesday":"09:00-16:00","thursday":"09:00-16:00","friday":"09:00-16:00","saturday":"09:00-13:00"}'
+    '{"monday":"09:00-16:00","tuesday":"09:00-16:00","wednesday":"09:00-16:00","thursday":"09:00-16:00","friday":"09:00-16:00","saturday":"09:00-13:00"}',
+    4, true
   );
 
 -- ----------------------------------------------------------------------------
--- Locations — On the Road for Cropover (visual guide)
+-- Locations — On the Road for Cropover (location guide)
 -- ----------------------------------------------------------------------------
 
 insert into public.locations
-  (id, tenant_id, name, type, short_description, description, lat, lng, address, neighbourhood, tags, price_level, featured, opening_hours)
+  (id, tenant_id, name, type, short_description, description, lat, lng, address, neighbourhood, tags, price_level, featured, opening_hours, sequence, show_hours)
 values
   (
     '40c00001-0000-0000-0000-000000000004',
@@ -503,7 +522,8 @@ values
     'On the first Monday of August the highway closes and the bands roll from the National Stadium to Brighton Beach. Scan the guide markers along the route for the history of each band and the costumes passing you.',
     13.1189, -59.6265, 'Spring Garden Highway, St Michael', 'Bridgetown',
     array['carnival','kadooment','parade','music'], 1, true,
-    '{"monday":"open"}'
+    '{"monday":"open"}',
+    null, false
   ),
   (
     '40c00002-0000-0000-0000-000000000004',
@@ -513,7 +533,8 @@ values
     'Between Bridgetown and the port, this cluster of chattel-house workshops is where much of Cropover is physically made. Visit outside festival season to watch wire-bending demonstrations.',
     13.1042, -59.6272, 'Princess Alice Highway, Bridgetown', 'Bridgetown',
     array['craft','costume','shopping','workshop'], 2, false,
-    '{"monday":"09:00-17:00","tuesday":"09:00-17:00","wednesday":"09:00-17:00","thursday":"09:00-17:00","friday":"09:00-17:00","saturday":"09:00-14:00"}'
+    '{"monday":"09:00-17:00","tuesday":"09:00-17:00","wednesday":"09:00-17:00","thursday":"09:00-17:00","friday":"09:00-17:00","saturday":"09:00-14:00"}',
+    null, true
   ),
   (
     '40c00003-0000-0000-0000-000000000004',
@@ -523,7 +544,8 @@ values
     'Through July the calypso tents host the season''s song battles. Scan the QR at the entrance for profiles of the night''s performers and the history of every Pic-o-de-Crop monarch since 1958.',
     13.1150, -59.6050, 'Codrington, St Michael', 'St Michael',
     array['calypso','music','night','culture'], 2, true,
-    '{"friday":"20:00-01:00","saturday":"20:00-01:00"}'
+    '{"friday":"20:00-01:00","saturday":"20:00-01:00"}',
+    null, true
   );
 
 -- ----------------------------------------------------------------------------
