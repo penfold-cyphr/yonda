@@ -1,14 +1,13 @@
 'use client';
 
 import { useRef, useState, useEffect, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
-import Map, { Source, Layer, Marker, MapRef } from 'react-map-gl/mapbox';
+import Map, { Source, Marker, MapRef } from 'react-map-gl/mapbox';
 import type { LngLatBounds } from 'mapbox-gl';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import { Search, ArrowLeft } from 'lucide-react';
 import { GUIDE_TYPE_INFO, getTypeInfo } from './GuideDetail';
 import { sqDist, type Camera } from '@/lib/geo';
 import { currentLightPreset, pitchForZoom } from '@/lib/mapStyle';
-import { terminatorPolygon } from '@/lib/terminator';
 import type { Tenant } from '@/types/database';
 
 const FLY_PADDING = { top: 90, bottom: 110, left: 40, right: 40 };
@@ -136,15 +135,6 @@ export const ResultsMap = forwardRef<ResultsMapHandle, Props>(function ResultsMa
   useEffect(() => {
     mapRef.current?.getMap().setConfigProperty('basemap', 'lightPreset', lightPreset);
   }, [lightPreset]);
-
-  // Day/night terminator — the actual sun-lit vs dark hemisphere, shown as
-  // a soft overlay so the map reflects real daylight everywhere at once
-  // (not just the viewer's own local time, which lightPreset uses).
-  const [nightArea, setNightArea] = useState(() => terminatorPolygon());
-  useEffect(() => {
-    const id = setInterval(() => setNightArea(terminatorPolygon()), 5 * 60 * 1000);
-    return () => clearInterval(id);
-  }, []);
 
   const filtered = useMemo(() => {
     if (activeType === 'saved') return tenants.filter((t) => myGuides.includes(t.slug));
@@ -304,10 +294,13 @@ export const ResultsMap = forwardRef<ResultsMapHandle, Props>(function ResultsMa
           onClearSearch();
         }}
         onMoveEnd={updateVisible}
-        onZoom={(e) => {
-          // Only user-driven zoom (wheel/pinch) auto-tilts live — programmatic
-          // flyTo/fitBounds set their own target pitch (see calls below).
-          // Calling setPitch mid-flyTo would otherwise cancel the animation.
+        onZoomEnd={(e) => {
+          // Applied once any zoom gesture/animation has settled — not on
+          // every frame. Mapbox's own animated interactions (double-click
+          // zoom, keyboard zoom, box zoom) carry `originalEvent` too, and
+          // calling setPitch mid-animation would cancel them, same as it
+          // would our own flyTo/fitBounds calls (which set their own target
+          // pitch directly instead — see calls below).
           if (!(e as { originalEvent?: Event }).originalEvent) return;
           const map = mapRef.current;
           if (!map) return;
@@ -327,16 +320,6 @@ export const ResultsMap = forwardRef<ResultsMapHandle, Props>(function ResultsMa
           tileSize={512}
           maxzoom={14}
         />
-
-        {/* Day/night terminator — real sun-lit vs dark hemisphere */}
-        <Source id="night-area" type="geojson" data={nightArea}>
-          <Layer
-            id="night-area-fill"
-            type="fill"
-            slot="middle"
-            paint={{ 'fill-color': '#0a1128', 'fill-opacity': 0.35 }}
-          />
-        </Source>
 
         {/* User location — blue dot */}
         {userLocation && (

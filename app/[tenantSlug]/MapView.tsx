@@ -18,7 +18,6 @@ import { addLocalGuide } from '@/lib/guides';
 import { formatPrice } from '@/lib/reviews';
 import { fetchWalkingRoute } from '@/lib/directions';
 import { currentLightPreset, pitchForZoom } from '@/lib/mapStyle';
-import { terminatorPolygon } from '@/lib/terminator';
 import type { Tenant, LocationWithImages } from '@/types/database';
 
 type Props = {
@@ -84,15 +83,6 @@ export function MapView({ tenant, locations, preview = false }: Props) {
   useEffect(() => {
     mapRef.current?.getMap().setConfigProperty('basemap', 'lightPreset', lightPreset);
   }, [lightPreset]);
-
-  // Day/night terminator — the actual sun-lit vs dark hemisphere, shown as
-  // a soft overlay so the map reflects real daylight everywhere at once
-  // (not just the viewer's own local time, which lightPreset uses).
-  const [nightArea, setNightArea] = useState(() => terminatorPolygon());
-  useEffect(() => {
-    const id = setInterval(() => setNightArea(terminatorPolygon()), 5 * 60 * 1000);
-    return () => clearInterval(id);
-  }, []);
 
   const isRoute = tenant.guide_type === 'route';
 
@@ -290,10 +280,13 @@ export function MapView({ tenant, locations, preview = false }: Props) {
         }}
         style={{ width: '100%', height: '100%' }}
         onDragStart={() => { userMovedMap.current = true; }}
-        onZoom={(e) => {
-          // Only user-driven zoom (wheel/pinch) auto-tilts live — programmatic
-          // flyTo/fitBounds set their own target pitch (see calls below).
-          // Calling setPitch mid-flyTo would otherwise cancel the animation.
+        onZoomEnd={(e) => {
+          // Applied once any zoom gesture/animation has settled — not on
+          // every frame. Mapbox's own animated interactions (double-click
+          // zoom, keyboard zoom, box zoom) carry `originalEvent` too, and
+          // calling setPitch mid-animation would cancel them, same as it
+          // would our own flyTo/fitBounds calls (which set their own target
+          // pitch directly instead — see calls below).
           if (!(e as { originalEvent?: Event }).originalEvent) return;
           const map = mapRef.current;
           if (!map) return;
@@ -323,16 +316,6 @@ export function MapView({ tenant, locations, preview = false }: Props) {
           tileSize={512}
           maxzoom={14}
         />
-
-        {/* Day/night terminator — real sun-lit vs dark hemisphere */}
-        <Source id="night-area" type="geojson" data={nightArea}>
-          <Layer
-            id="night-area-fill"
-            type="fill"
-            slot="middle"
-            paint={{ 'fill-color': '#0a1128', 'fill-opacity': 0.35 }}
-          />
-        </Source>
 
         {/* Route path — connects stops in sequence order */}
         {routeLineGeoJSON && (
